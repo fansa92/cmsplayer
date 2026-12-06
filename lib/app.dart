@@ -89,9 +89,9 @@ class _CmsPlayerAppState extends State<CmsPlayerApp> {
     // 同步配置只是读几个字符串，不值得塞进上面的 await 链里拖慢启动；
     // 但要保证同步页第一次打开时它已经就绪。
     _syncStore.load();
-    // 自动同步：上次开着的接着跑（间隔与开关都在 SettingsStore 里）。
-    // 放在 load() 之后：地址读进内存了才判断要不要挂定时器。
-    unawaited(_resumeAutoSync());
+    // 启动同步：一次静默拉取 + 恢复上次的自动同步定时器。
+    // 必须是 unawaited：网络慢的话不能拖着首屏不出来。
+    unawaited(_syncOnStart());
   }
 
   /// 按上次保存的开关与间隔恢复自动同步。地址为空时 [SyncStore] 自己会拒绝。
@@ -104,6 +104,24 @@ class _CmsPlayerAppState extends State<CmsPlayerApp> {
     final int minutes = app.autoSyncIntervalMinutes;
     if (!app.autoSyncEnabled || minutes <= 0) return;
     await _syncStore.resumeAutoSync(intervalMinutes: minutes);
+  }
+
+  /// 启动时的静默同步。
+  ///
+  /// 与 [_resumeAutoSync] 是两个独立关注点，都可能各自跑一次：
+  ///  * 静默同步：让「在别的设备配好网盘、回到本机就看到数据」成立，
+  ///    不看自动同步开关；
+  ///  * 自动同步恢复：把上次开着的定时器接着挂上。
+  ///
+  /// 开关没开时 [_resumeAutoSync] 直接返回，只跑静默那一次；
+  /// 开关开着时 [_resumeAutoSync] 内部会判数据是否过期再决定补不补，
+  /// 所以最多也就两次，且都在后台，不挡首屏。
+  Future<void> _syncOnStart() async {
+    // 静默同步放在最前：它不看开关，是「刚配好就该看到」的兜底。
+    unawaited(_syncStore.silentSyncOnStart());
+    if (_appState.autoSyncEnabled && _appState.autoSyncIntervalMinutes > 0) {
+      await _resumeAutoSync();
+    }
   }
 
   @override

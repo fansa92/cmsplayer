@@ -99,6 +99,16 @@ class SyncStore extends ChangeNotifier {
   String? lastError;
   String? lastMessage;
 
+  /// 当前同步阶段（不在同步中时为 null）。
+  ///
+  /// 自动同步也走 [runWith]，所以它同样会经过这里 —— 后台同步时
+  /// 用户打开同步页也能看到具体卡在哪一步，而不是只有一个转圈。
+  SyncPhase? phase;
+
+  /// 当前这轮同步用的通道名（'WebDAV' / '局域网 x.x.x.x'）。
+  /// 和 [phase] 一起给，阶段提示才知道该说"从哪拉"。
+  String transportLabel = '';
+
   List<LanPeer> peers = const <LanPeer>[];
 
   LanHost? _host;
@@ -463,12 +473,16 @@ class SyncStore extends ChangeNotifier {
     busy = true;
     lastError = null;
     lastMessage = null;
+    transportLabel = transport.label;
     _emit();
     try {
       // 手动同步同样先留一份快照：用户点了「同步」却发现收藏没了，
       // 多数是因为远端那份本身就是旧的，合并逻辑只是照实办事。
       await _snapshotLocal();
-      final SyncOutcome outcome = await SyncService.run(transport);
+      final SyncOutcome outcome = await SyncService.run(
+        transport,
+        onProgress: _setPhase,
+      );
       await _reload();
       final int at = DateTime.now().millisecondsSinceEpoch;
       lastSyncAt = DateTime.fromMillisecondsSinceEpoch(at);
@@ -482,9 +496,68 @@ class SyncStore extends ChangeNotifier {
     } on Object catch (e) {
       lastError = _reason(e);
     } finally {
+      phase = null;
+      transportLabel = '';
       transport.close();
       busy = false;
       _emit();
+    }
+  }
+
+  void _setPhase(SyncPhase p) {
+    if (_disposed) return;
+    if (phase == p) return;
+    phase = p;
+    _emit();
+  }
+
+  /// 启动时的静默同步。
+  ///
+  /// 和自动同步的区别是：**不看开关**。用户在别的设备上配好了 WebDAV，
+  /// 回到这台机器登录同一个网盘账号就该看到那边的收藏 —— 这个预期
+  /// 不该要求用户先记得打开「自动同步」开关。
+  ///
+  /// 静默的含义：失败不弹错、不改 lastError/lastMessage、更不打断启动。
+  /// 只在真的有变化时留一条 lastMessage，用户下次打开同步页能看到。
+  Future<void> silentSyncOnStart() async {
+    final String url = webdavUrl.trim();
+    if (url.isEmpty) return;
+    if (_disposed || busy || hosting) return;
+    try {
+      // 与 _runAutoAttempt 一致：测试注入的假通道优先，否则构造真的 WebDAV。
+      final SyncTransport Function()? factory = autoTransportFactory;
+      final SyncTransport t = factory != null ? factory() : webDavTransport();
+      final SyncOutcome outcome;
+      transportLabel = t.label;
+      try {
+        await _snapshotLocal();
+        outcome = await SyncService.run(
+          t,
+          onProgress: (SyncPhase p) {
+            // 静默同步不打扰界面：只在真正在动本地数据时才更新 phase，
+            // 避免用户打开同步页时看到一次他没触发的同步在转圈。
+            if (p == SyncPhase.writingLocal) _setPhase(p);
+          },
+        );
+      } finally {
+        t.close();
+      }
+      await _reload();
+      final int at = DateTime.now().millisecondsSinceEpoch;
+      lastSyncAt = DateTime.fromMillisecondsSinceEpoch(at);
+      await _settings.setSyncLastAt(at);
+      if (!outcome.diff.isEmpty) {
+        phase = null;
+        lastMessage =
+            '启动时已同步：${outcome.diff.summary}';
+        _emit();
+      } else {
+        phase = null;
+      }
+    } on Object catch (e) {
+      // 启动路径上绝不抛：网络不通是常态，记一行日志就够。
+      phase = null;
+      AppLog.d('SyncStore', 'silent sync on start skipped: $e');
     }
   }
 

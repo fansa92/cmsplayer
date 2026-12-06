@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/constants.dart';
 import '../../data/sync/lan_transport.dart';
+import '../../data/sync/sync_service.dart';
 import '../../state/app_state.dart';
 import '../../state/sync_store.dart';
 import '../widgets/hint_paragraph.dart';
@@ -269,12 +270,24 @@ class _StatusCard extends StatelessWidget {
   final SyncStore sync;
   final ThemeData theme;
 
+  /// 阶段 -> 一句话。null 表示不在同步中。
+  static String? phaseText(SyncStore sync) => switch (sync.phase) {
+        SyncPhase.readingLocal => '正在读取本地数据…',
+        SyncPhase.downloading => '正在从 ${sync.transportLabel} 拉取…',
+        SyncPhase.uploading => '正在推送到 ${sync.transportLabel} …',
+        SyncPhase.writingLocal => '正在写回本地…',
+        SyncPhase.done || null => null,
+      };
+
   @override
   Widget build(BuildContext context) {
     final String? error = sync.lastError;
     final String? message = sync.lastMessage;
+    final String? phase = phaseText(sync);
 
-    if (error == null && message == null && sync.lastSyncAt == null) {
+    // 同步中没有结果可显示、也没有历史记录时，整块不占位。
+    if (error == null && message == null && sync.lastSyncAt == null &&
+        phase == null) {
       return const SizedBox.shrink();
     }
 
@@ -312,8 +325,10 @@ class _StatusCard extends StatelessWidget {
               ),
             const SizedBox(width: 10),
             Expanded(
+              // 优先显示错误；其次阶段（同步中）；最后才是上轮结果。
+              // 用户点完「同步」最想看到的是现在卡在哪，而不是上次的总结。
               child: Text(
-                error ?? message ?? '',
+                error ?? phase ?? message ?? '',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: tint,
                   height: 1.5,
