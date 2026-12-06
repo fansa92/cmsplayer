@@ -420,6 +420,99 @@ void main() {
   });
 
   group('换源', () {
+    testWidgets('复制链接把当前地址写进剪贴板并弹 OSD', (WidgetTester tester) async {
+      setSize(tester);
+      // 拦截平台通道，拿到 Clipboard.setData 的参数（见 update_checker_test）。
+      final List<MethodCall> platformCalls = <MethodCall>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (MethodCall call) async {
+          platformCalls.add(call);
+          return null;
+        },
+      );
+      addTearDown(() {
+        tester.binding.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+
+      await mount(tester);
+      await tester.tap(find.text('复制链接'));
+      await tester.pump();
+
+      final MethodCall write = platformCalls.firstWhere(
+        (MethodCall c) => c.method == 'Clipboard.setData',
+      );
+      expect((write.arguments as Map)['text'], 'https://a.com/1.m3u8');
+      expect(find.text('链接已复制'), findsOneWidget);
+
+      await unmount(tester);
+    });
+
+    testWidgets('没有地址时复制按钮不出现', (WidgetTester tester) async {
+      setSize(tester);
+      binding.currentUrlField = null;
+      await mount(tester);
+      expect(find.text('复制链接'), findsNothing);
+      await unmount(tester);
+    });
+
+    testWidgets('打开失败后仍能复制到出问题的地址', (WidgetTester tester) async {
+      setSize(tester);
+      final List<MethodCall> platformCalls = <MethodCall>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (MethodCall call) async {
+          platformCalls.add(call);
+          return null;
+        },
+      );
+      addTearDown(() {
+        tester.binding.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+
+      // 典型的解析型片源：用户手上原始的 episode.url 是裸 ID / 磁力链
+      // 之类没法直接播的东西，能复制的是内核真正拿到的那一个。
+      binding.currentUrlField =
+          'https://parse.example.com/?url=aHR0cHM6Ly9hLmNvbS8xLm0zdTh8dG9rZW49eHl6';
+      await mount(tester);
+      await tester.tap(find.text('复制链接'));
+      await tester.pump();
+
+      final MethodCall write = platformCalls.firstWhere(
+        (MethodCall c) => c.method == 'Clipboard.setData',
+      );
+      expect((write.arguments as Map)['text'], binding.currentUrlField);
+      await unmount(tester);
+    });
+
+    testWidgets('剪贴板写入失败时给提示，不崩', (WidgetTester tester) async {
+      setSize(tester);
+      // 只让 Clipboard.setData 失败。拦整个平台通道会让
+      // SystemChrome / SystemSound 这些框架自己的调用一起崩，用例就
+      // 变成在测框架而不是在测代码。
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (MethodCall call) async {
+          if (call.method == 'Clipboard.setData') {
+            throw StateError('no clipboard');
+          }
+          return null;
+        },
+      );
+      addTearDown(() {
+        tester.binding.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+
+      await mount(tester);
+      await tester.tap(find.text('复制链接'));
+      await tester.pump();
+      expect(find.text('复制失败'), findsOneWidget);
+      await unmount(tester);
+    });
+
     testWidgets('只有一个资源站时不显示换源入口', (WidgetTester tester) async {
       setSize(tester);
       binding.canSwitchSource = false;
@@ -814,6 +907,12 @@ class FakeBinding extends ChangeNotifier implements PlayerControlsBinding {
     calls.add('captureScreenshot');
     return null;
   }
+
+  /// 当前地址。默认给一个，用例里按需改成 null 验证按钮不出现。
+  String? currentUrlField = 'https://a.com/1.m3u8';
+
+  @override
+  String? get currentUrl => currentUrlField;
 
   bool recordingGif = false;
 

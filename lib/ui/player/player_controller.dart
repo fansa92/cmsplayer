@@ -146,6 +146,12 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
   String? _error;
   bool _starting = true;
 
+  /// 最后一次交给内核的地址。复制链接读这个。
+  ///
+  /// 在每个 [_openUrl] 的最前面赋值，所以打开失败时它也已经是那个
+  /// 出错的地址 —— 报错时用户最想复制的正是这个。
+  String? _currentUrl;
+
   /// 兜底定时器：网络卡死时也要把控制栏放出来，避免无限转圈。
   Timer? _startupTimer;
 
@@ -1079,6 +1085,11 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
 
   /// 打开一个地址。返回 false 表示 `open` 阶段直接抛了异常。
   Future<bool> _openUrl(String url) async {
+    // 记下真正交给内核的地址：复制链接要的就是这个（相对地址已补全、
+    // 解析接口已拼好），而不是任务里那个原始 episode.url。
+    // 在一切前置校验之前赋值，失败时也能让用户复制到出问题的地址 ——
+    // 报错时最需要的就是这个。
+    _currentUrl = url;
     _error = null;
     _starting = true;
     _startupTimer?.cancel();
@@ -2093,6 +2104,9 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
   }
 
   // ---------------------------------------------------------------- 截图
+
+  @override
+  String? get currentUrl => _currentUrl;
 
   @override
   Future<String?> captureScreenshot() async {

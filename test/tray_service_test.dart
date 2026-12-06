@@ -37,6 +37,11 @@ class _FakeControls extends ChangeNotifier implements PlayerControlsBinding {
   @override
   Future<void> previous() async => prevs++;
 
+  String? playbackUrl;
+
+  @override
+  String? get currentUrl => playbackUrl;
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

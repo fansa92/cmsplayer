@@ -734,6 +734,19 @@ class _PlayerControlsState extends State<PlayerControls> {
                             _scheduleHide();
                           },
                         ),
+                        const SizedBox(width: 8),
+                        // 还没打开过任何东西时没有地址可复制，按钮直接不出现
+                        //（PlayerPillButton 没有禁用态，塞个不能点的反而误导）。
+                        if (controller.currentUrl != null)
+                          PlayerPillButton(
+                            label: '复制链接',
+                            icon: Icons.link,
+                            tooltip: '复制当前播放地址到剪贴板',
+                            onTap: () {
+                              _copyUrl();
+                              _scheduleHide();
+                            },
+                          ),
                         // 清晰度：纯信息，不做成按钮，点它不如点顶栏的"视频信息"。
                         if (controller.resolutionLabel != null) ...<Widget>[
                           const SizedBox(width: 8),
@@ -860,6 +873,27 @@ class _PlayerControlsState extends State<PlayerControls> {
     // 控制器已经把提示塞进 fallbackNotice（走 _setNotice），这里不重复弹。
     if (path != null && mounted) {
       _showOsd('截图已保存');
+    }
+  }
+
+  /// 复制当前播放地址。
+  ///
+  /// OSD 只给两个字，不把地址本身贴出来 —— 那动辄几百个字符（带 token
+  /// 的防盗链地址更长），播放器这一小块浮层会糊成一片，而且地址已经
+  /// 在剪贴板里，用户贴哪儿都能看。
+  Future<void> _copyUrl() async {
+    final String? url = controller.currentUrl;
+    if (url == null || url.isEmpty) {
+      _showOsd('没有可复制的地址');
+      return;
+    }
+    try {
+      await Clipboard.setData(ClipboardData(text: url));
+      _showOsd('链接已复制');
+    } on Object {
+      // 桌面端可选：剪贴板被别的应用占用 / 无头环境没有剪贴板。
+      // 复制失败不该打断播放，也不值得弹框。
+      _showOsd('复制失败');
     }
   }
 
