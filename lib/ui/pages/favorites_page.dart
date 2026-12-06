@@ -5,6 +5,7 @@ import '../../data/models/favorite_item.dart';
 import '../../data/models/vod_item.dart';
 import '../../data/models/vod_source.dart';
 import '../../state/favorites_store.dart';
+import '../../state/queue_store.dart';
 import '../../state/source_store.dart';
 import '../actions.dart';
 import '../navigation.dart';
@@ -159,6 +160,27 @@ class _FavoritesPageState extends State<FavoritesPage> {
                 vodId: item.id,
                 vodName: item.name,
                 vodPic: item.pic,
+              );
+            },
+            onLongPress: (VodItem item) async {
+              final FavoriteItem? fav = byItem[item];
+              final VodSource? source =
+                  fav == null ? null : _sourceById(sourceStore, fav.sourceId);
+              if (source == null) return;
+              final QueueStore queue = context.read<QueueStore>();
+              final bool added = await queue.add(
+                QueueStore.of(
+                  source: source,
+                  vodId: item.id.toString(),
+                  vodName: item.name,
+                  lineIndex: 0,
+                  episodeIndex: 0,
+                ),
+              );
+              if (!context.mounted) return;
+              AppActions.snack(
+                context,
+                added ? '已加入播放队列' : '已在播放队列里',
               );
             },
           ),

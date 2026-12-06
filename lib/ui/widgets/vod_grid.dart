@@ -11,6 +11,7 @@ class VodGrid extends StatefulWidget {
     super.key,
     required this.items,
     required this.onTap,
+    this.onLongPress,
     this.headers = const <String, String>{},
     this.headersOf,
     this.onLoadMore,
@@ -25,6 +26,9 @@ class VodGrid extends StatefulWidget {
 
   final List<VodItem> items;
   final void Function(VodItem item) onTap;
+
+  /// 长按某张海报。null 时整张卡不可长按（收藏页用它加入播放队列）。
+  final void Function(VodItem item)? onLongPress;
 
   /// 所有海报共用的请求头（单源列表用）。
   final Map<String, String> headers;
@@ -126,6 +130,7 @@ class _VodGridState extends State<VodGrid> {
         item: item,
         headers: widget.headersOf?.call(item) ?? widget.headers,
         onTap: () => widget.onTap(item),
+        onLongPress: widget.onLongPress == null ? null : () => widget.onLongPress!(item),
         progress: widget.progressOf == null ? 0 : widget.progressOf!(item),
         sourceLabel:
             widget.sourceLabelOf == null ? null : widget.sourceLabelOf!(item),

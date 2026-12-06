@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/constants.dart';
 import '../../data/sync/lan_transport.dart';
+import '../../state/app_state.dart';
 import '../../state/sync_store.dart';
 import '../widgets/hint_paragraph.dart';
 
@@ -227,6 +228,7 @@ class _SyncPageState extends State<SyncPage> {
             '不会被对方的旧数据复活。\n\n'
             '本机的 WebDAV 密码以明文存在本机，请只在信任的设备上使用。',
           ),
+          _AutoSyncCard(),
         ],
       ),
     );
@@ -372,6 +374,102 @@ class _SectionLabel extends StatelessWidget {
         style: Theme.of(context).textTheme.labelLarge?.copyWith(
               color: Theme.of(context).colorScheme.primary,
             ),
+      ),
+    );
+  }
+}
+
+/// 自动同步卡片：开关 + 间隔选择 + 当前状态。
+///
+/// 只有 WebDAV 地址填了才有意义，没填时整块置灰并提示先填 WebDAV。
+class _AutoSyncCard extends StatelessWidget {
+  const _AutoSyncCard();
+
+  @override
+  Widget build(BuildContext context) {
+    final SyncStore sync = context.watch<SyncStore>();
+    final AppState app = context.watch<AppState>();
+    final ThemeData theme = Theme.of(context);
+    final bool hasWebDav = sync.webdavUrl.trim().isNotEmpty;
+    final bool enabled = app.autoSyncEnabled && hasWebDav;
+    final int minutes = app.autoSyncIntervalMinutes;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+      child: Container(
+        decoration: BoxDecoration(
+          color: hasWebDav
+              ? (enabled ? theme.colorScheme.primaryContainer : null)
+              : theme.colorScheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(14),
+        ),
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    '自动同步',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                Switch(
+                  value: enabled,
+                  onChanged: (bool v) async {
+                    await app.setAutoSyncEnabled(v);
+                    if (v) {
+                      final int m = minutes > 0 ? minutes : 30;
+                      await app.setAutoSyncIntervalMinutes(m);
+                    }
+                    await sync.startAutoSync(intervalMinutes: minutes);
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            if (hasWebDav) ...<Widget>[
+              Text(
+                '每 $minutes 分钟自动拉一次 WebDAV，失败静默，不打扰播放。',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: <Widget>[
+                  for (final int m in K.autoSyncIntervals)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: ChoiceChip(
+                        label: Text(m < 60 ? '$m 分钟' : '${m ~/ 60} 小时'),
+                        selected: minutes == m,
+                        onSelected: (bool sel) async {
+                          if (!sel) return;
+                          await app.setAutoSyncIntervalMinutes(m);
+                          if (app.autoSyncEnabled) {
+                            await sync.startAutoSync(intervalMinutes: m);
+                          }
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ] else
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  '还没填 WebDAV 地址，自动同步不可用。',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

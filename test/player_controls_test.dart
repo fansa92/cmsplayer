@@ -2,11 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:cms_player/data/models/queue_entry.dart';
 import 'package:cms_player/data/models/play_task.dart';
 import 'package:cms_player/data/models/vod_item.dart';
 import 'package:cms_player/ui/player/player_chrome.dart';
 import 'package:cms_player/ui/player/player_controls.dart';
 import 'package:cms_player/ui/player/player_controls_binding.dart';
+import 'package:cms_player/ui/player/player_sheets.dart' show PlayerQueueSnapshot;
 import 'package:cms_player/ui/player/player_window.dart';
 
 import 'helpers/fakes.dart';
@@ -794,4 +796,22 @@ class FakeBinding extends ChangeNotifier implements PlayerControlsBinding {
 
   @override
   Future<void> endVerticalGesture() async => calls.add('endVerticalGesture');
+
+  @override
+  PlayerQueueSnapshot get queue => PlayerQueueSnapshot(const <QueueEntry>[], 0);
+
+  @override
+  Future<void> jumpToQueueEntry(String key) async => calls.add('jumpToQueueEntry:$key');
+
+  @override
+  Future<void> removeQueueEntry(String key) async => calls.add('removeQueueEntry:$key');
+
+  @override
+  Future<void> clearQueue() async => calls.add('clearQueue');
+
+  @override
+  Future<String?> captureScreenshot() async {
+    calls.add('captureScreenshot');
+    return null;
+  }
 }

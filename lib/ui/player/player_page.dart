@@ -12,6 +12,7 @@ import '../../data/models/play_task.dart';
 import '../../state/app_state.dart';
 import '../../state/history_store.dart';
 import '../../state/playback_bridge.dart';
+import '../../state/queue_store.dart';
 import '../../state/source_store.dart';
 import 'player_controls.dart';
 import 'player_controller.dart';
@@ -39,6 +40,7 @@ class _PlayerPageState extends State<PlayerPage> {
       app: context.read<AppState>(),
       history: context.read<HistoryStore>(),
       sources: context.read<SourceStore>(),
+      queue: context.read<QueueStore>(),
     );
     // 托盘菜单要控制播放，但它不在播放页的树里，挂到全局桥接上。
     PlaybackBridge.attach(_controller);

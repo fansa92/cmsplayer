@@ -126,4 +126,19 @@ class AppState extends ChangeNotifier {
     await _settings.setRememberSkipMarks(v);
     notifyListeners();
   }
+
+  // ---------------- 自动同步 ----------------
+  bool get autoSyncEnabled => _settings.autoSyncEnabled;
+
+  Future<void> setAutoSyncEnabled(bool v) async {
+    await _settings.setAutoSyncEnabled(v);
+    notifyListeners();
+  }
+
+  int get autoSyncIntervalMinutes => _settings.autoSyncIntervalMinutes;
+
+  Future<void> setAutoSyncIntervalMinutes(int v) async {
+    await _settings.setAutoSyncIntervalMinutes(v);
+    notifyListeners();
+  }
 }

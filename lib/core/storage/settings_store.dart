@@ -244,6 +244,37 @@ class SettingsStore {
     await _prefs?.setString(K.prefDeviceName, v);
   }
 
+  /// 自动同步：开关 + 间隔（分钟）。间隔 0 表示关闭。
+  ///
+  /// 只有 WebDAV 地址非空时自动同步才有意义：局域网是对等主机模式，
+  /// 「定时连对方拉」需要知道对方在不在，WebDAV 才是无状态、可定时打的目标。
+  bool get autoSyncEnabled =>
+      _prefs?.getBool(K.prefAutoSyncEnabled) ?? false;
+
+  Future<void> setAutoSyncEnabled(bool v) async {
+    await _prefs?.setBool(K.prefAutoSyncEnabled, v);
+  }
+
+  int get autoSyncIntervalMinutes {
+    final int v = _prefs?.getInt(K.prefAutoSyncIntervalMinutes) ?? 0;
+    return v > 0 ? v : 0;
+  }
+
+  Future<void> setAutoSyncIntervalMinutes(int v) async {
+    await _prefs?.setInt(K.prefAutoSyncIntervalMinutes, v > 0 ? v : 0);
+  }
+
+  // ---------------- 截图 ----------------
+  /// 截图目录的字节上限，超了自动清掉最旧的。0 表示用默认值。
+  int get screenshotMaxBytes {
+    final int v = _prefs?.getInt(K.prefScreenshotMaxBytes) ?? 0;
+    return v > 0 ? v : K.defaultScreenshotMaxBytes;
+  }
+
+  Future<void> setScreenshotMaxBytes(int v) async {
+    await _prefs?.setInt(K.prefScreenshotMaxBytes, v);
+  }
+
   /// 设置是否真的落盘成功（用于"设置已保存"的提示）。
   bool get persisted => _ok;
 

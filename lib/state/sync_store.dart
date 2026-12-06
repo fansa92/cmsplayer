@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../../core/constants.dart';
@@ -50,6 +52,66 @@ class SyncStore extends ChangeNotifier {
 
   LanHost? _host;
   bool _disposed = false;
+
+  /// 自动同步定时器。只有 WebDAV 配置了地址 + 开关打开才挂。
+  Timer? _autoTimer;
+  int _autoMinutes = 0;
+
+  /// 自动同步是否在跑（界面显示用）。
+  bool get autoSyncRunning => _autoTimer != null;
+
+  /// 当前自动同步间隔（分钟），0 表示没开。
+  int get autoSyncIntervalMinutes => _autoMinutes;
+
+  /// 启动自动同步。
+  ///
+  /// 先校验前提：WebDAV 地址非空。没有地址时直接返回 false，不挂定时器。
+  /// 间隔变了会重建定时器（停旧的、起新的）。
+  ///
+  /// [intervalMinutes] 为 0 或负数表示关闭。
+  Future<bool> startAutoSync({required int intervalMinutes}) async {
+    final int minutes = intervalMinutes > 0 ? intervalMinutes : 0;
+    if (minutes <= 0) {
+      stopAutoSync();
+      return false;
+    }
+    final String url = webdavUrl.trim();
+    if (url.isEmpty) {
+      stopAutoSync();
+      return false;
+    }
+    // 间隔没变且已经在跑，不重建。
+    if (_autoTimer != null && _autoMinutes == minutes) return true;
+    stopAutoSync();
+    _autoMinutes = minutes;
+    _autoTimer = Timer.periodic(
+      Duration(minutes: minutes),
+      (_) => unawaited(_autoRun()),
+    );
+    // 开启时立刻跑一次，不等第一个周期（否则用户开了要等 N 分钟才生效）。
+    unawaited(_autoRun());
+    return true;
+  }
+
+  /// 停掉自动同步（不改 [webdavUrl] 配置）。
+  void stopAutoSync() {
+    _autoTimer?.cancel();
+    _autoTimer = null;
+    _autoMinutes = 0;
+    _emit();
+  }
+
+  /// 自动同步的一轮：跑 WebDAV 同步，失败静默记日志，不打扰用户。
+  ///
+  /// 用 [_busy] 互斥避免「定时器到点时手动同步还在跑」造成双开。
+  Future<void> _autoRun() async {
+    if (_disposed || busy || hosting) return;
+    try {
+      await syncWebDav();
+    } on Object catch (e) {
+      AppLog.w('SyncStore', 'auto sync failed: $e');
+    }
+  }
 
   /// 本机是否已开启局域网主机模式。
   bool get hostingRunning => _host?.running ?? false;
@@ -291,6 +353,8 @@ class SyncStore extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _host?.stop();
+    _autoTimer?.cancel();
+    _autoTimer = null;
     super.dispose();
   }
 }

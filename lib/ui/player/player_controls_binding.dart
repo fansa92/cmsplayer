@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../../data/models/play_task.dart';
+import 'player_sheets.dart' show PlayerQueueSnapshot;
 
 /// 一条可选音轨。
 ///
@@ -199,6 +200,23 @@ abstract class PlayerControlsBinding implements Listenable {
   /// 长按临时倍速：按下提速，松开恢复。
   Future<void> startBurstRate();
   Future<void> endBurstRate();
+
+  // ---------------------------------------------------------------- 播放队列
+  /// 当前队列快照（弹层直接读，不监听）。
+  PlayerQueueSnapshot get queue;
+
+  /// 跳到队列里某一条（按 key）：拉详情后开播。队列空或 key 不存在时什么都不做。
+  Future<void> jumpToQueueEntry(String key);
+
+  /// 从队列移除一条。
+  Future<void> removeQueueEntry(String key);
+
+  /// 清空整个队列。
+  Future<void> clearQueue();
+
+  // ---------------------------------------------------------------- 截图
+  /// 抓当前帧存成 PNG，返回落盘路径（失败返回 null，调用方弹提示）。
+  Future<String?> captureScreenshot();
 
   void startSeek();
   void updateSeek(Duration delta);

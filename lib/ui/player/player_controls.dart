@@ -692,6 +692,27 @@ class _PlayerControlsState extends State<PlayerControls> {
                             },
                           ),
                         ],
+                        const SizedBox(width: 8),
+                        PlayerPillButton(
+                          label: '队列',
+                          icon: Icons.queue,
+                          active: !controller.queue.entries.isEmpty,
+                          tooltip: '播放队列：手动加入的下一批',
+                          onTap: () {
+                            _openQueueSheet();
+                            _scheduleHide();
+                          },
+                        ),
+                        const SizedBox(width: 8),
+                        PlayerPillButton(
+                          label: '截图',
+                          icon: Icons.photo_camera,
+                          tooltip: '保存当前帧为图片',
+                          onTap: () {
+                            _captureScreenshot();
+                            _scheduleHide();
+                          },
+                        ),
                         // 清晰度：纯信息，不做成按钮，点它不如点顶栏的"视频信息"。
                         if (controller.resolutionLabel != null) ...<Widget>[
                           const SizedBox(width: 8),
@@ -794,6 +815,18 @@ class _PlayerControlsState extends State<PlayerControls> {
 
   void _openSourceSheet() {
     showSourceSheet(context, controller);
+  }
+
+  void _openQueueSheet() {
+    showQueueSheet(context, controller: controller);
+  }
+
+  Future<void> _captureScreenshot() async {
+    final String? path = await controller.captureScreenshot();
+    // 控制器已经把提示塞进 fallbackNotice（走 _setNotice），这里不重复弹。
+    if (path != null && mounted) {
+      _showOsd('截图已保存');
+    }
   }
 
   Widget _buildGestureIndicator(BuildContext context) {

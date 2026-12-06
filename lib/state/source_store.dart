@@ -37,6 +37,10 @@ class SourceStore extends ChangeNotifier {
 
   String get activeId => _activeId;
 
+  /// 按 id 找源（队列弹层 / 跨源降级用），找不到返回 null。
+  VodSource? byKey(String id) =>
+      _sources.firstWhereOrNull((VodSource s) => s.id == id);
+
   /// 当前激活的源。若被停用则自动回退到第一个启用的源。
   VodSource? get active {
     final VodSource? exact = _sources.firstWhereOrNull(

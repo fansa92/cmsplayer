@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/constants.dart';
 import '../../core/utils/formatter.dart';
+import '../../data/models/queue_entry.dart';
 import '../../data/models/play_line.dart';
 import 'player_controls_binding.dart';
 
@@ -734,6 +735,144 @@ Future<String?> _promptSubtitleSource(
       ],
     ),
   );
+}
+
+/// 播放队列。列出手动加入的下一批要看的片子，可逐条删除 / 清空 / 置顶。
+///
+/// 与选集弹层不同：队列是跨片的（下一部可能是另一部片子），所以这里
+/// 只展示条目本身，点条目直接开始播放（交给控制器拉详情再开播）。
+Future<void> showQueueSheet(
+  BuildContext context, {
+  required PlayerControlsBinding controller,
+}) async {
+  final PlayerQueueSnapshot queue = controller.queue;
+  if (queue.entries.isEmpty) {
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (BuildContext ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 32),
+          child: Column(
+            children: <Widget>[
+              const Icon(Icons.queue, size: 32),
+              const SizedBox(height: 12),
+              Text(
+                '队列为空',
+                style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(
+                      color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                    ),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                '在详情页或收藏里点「加入播放队列」',
+                style: TextStyle(fontSize: 12),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    return;
+  }
+
+  await showModalBottomSheet<void>(
+    context: context,
+    showDragHandle: true,
+    isScrollControlled: true,
+    builder: (BuildContext ctx) {
+      final PlayerQueueSnapshot snap = controller.queue;
+      return SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(ctx).height * 0.7,
+          ),
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.only(bottom: 12),
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 12, 4),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        '播放队列（${snap.entries.length}）',
+                        style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () {
+                        Navigator.of(ctx).pop();
+                        controller.clearQueue();
+                      },
+                      child: const Text('清空'),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                child: Text(
+                  '播完当前集后按顺序接着看',
+                  style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                        color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                      ),
+                ),
+              ),
+              const Divider(height: 1),
+              for (final QueueEntry e in snap.entries)
+                ListTile(
+                  dense: true,
+                  leading: Icon(
+                    snap.currentIndex == 0
+                        ? Icons.play_arrow
+                        : Icons.queue_music,
+                    size: 20,
+                  ),
+                  title: Text(
+                    e.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  subtitle: e.sourceName.isEmpty
+                      ? null
+                      : Text('来自 ${e.sourceName}'),
+                  trailing: IconButton(
+                    icon: const Icon(Icons.delete_outline, size: 20),
+                    tooltip: '移除',
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      controller.removeQueueEntry(e.key);
+                    },
+                  ),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    controller.jumpToQueueEntry(e.key);
+                  },
+                ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+}
+
+/// 播放队列弹层读的一份快照。
+///
+/// 控制器在每次 notifyListeners 时重建这个值对象，弹层直接读它不用监听，
+/// 避免弹层里再 watch 一遍控制器。
+@immutable
+class PlayerQueueSnapshot {
+  const PlayerQueueSnapshot(this.entries, this.currentIndex);
+
+  final List<QueueEntry> entries;
+
+  /// 队首的下标（当前这条播完后接下来要看的）。0 表示队首。
+  final int currentIndex;
 }
 
 /// 片头片尾标记。

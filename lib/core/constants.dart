@@ -131,6 +131,12 @@ class K {
   /// 订阅（一个地址拉一批源）。
   static const String boxSubscriptions = 'subscriptions.json';
 
+  /// 播放队列（手动加入的下一批要看的片子）。
+  static const String boxQueue = 'queue.json';
+
+  /// 播放队列最多保留条数，超出按加入时间裁掉最旧的。
+  static const int queueMaxEntries = 100;
+
   static const String prefThemeMode = 'theme_mode';
   static const String prefActiveSource = 'active_source_id';
   static const String prefDefaultRate = 'default_rate';
@@ -148,6 +154,13 @@ class K {
   static const String prefExactSearch = 'exact_search';
   static const String prefLastRate = 'last_rate';
   static const String prefLastFit = 'last_fit';
+
+  /// 截图保存目录与字节上限（自动清掉最旧的）。
+  static const String prefScreenshotMaxBytes = 'screenshot_max_bytes';
+
+  /// 定时自动同步：开关 + 间隔（分钟），0 表示关闭。
+  static const String prefAutoSyncEnabled = 'auto_sync_enabled';
+  static const String prefAutoSyncIntervalMinutes = 'auto_sync_interval_minutes';
 
   // ---------------- 桌面窗口 ----------------
   /// 关闭窗口时收进托盘（默认开）。
@@ -169,6 +182,12 @@ class K {
   /// 局域网同步端口与设备发现端口。
   static const int defaultLanPort = 8765;
   static const int lanDiscoveryPort = 9877;
+
+  /// 截图目录的字节上限默认值（2 GB，超了自动清掉最旧的一张）。
+  static const int defaultScreenshotMaxBytes = 2 * 1024 * 1024 * 1024;
+
+  /// 自动同步间隔的可选值（分钟）。
+  static const List<int> autoSyncIntervals = <int>[5, 15, 30, 60, 240];
 
   static const String prefWebDavUrl = 'sync_webdav_url';
   static const String prefWebDavUser = 'sync_webdav_user';

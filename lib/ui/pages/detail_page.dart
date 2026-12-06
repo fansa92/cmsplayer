@@ -16,6 +16,7 @@ import '../../data/repository/vod_repository.dart';
 import '../../state/app_state.dart';
 import '../../state/favorites_store.dart';
 import '../../state/history_store.dart';
+import '../../state/queue_store.dart';
 import '../actions.dart';
 import '../navigation.dart';
 import '../widgets/cached_image.dart';
@@ -165,6 +166,33 @@ class _DetailPageState extends State<DetailPage> {
       episodeIndex: episodeIndex,
     );
     AppRoutes.openPlayer(context, task: task);
+  }
+
+  /// 把当前选中线路的某集加入播放队列，供跨集 / 跨片续看。
+  Future<void> _addToQueue(int episodeIndex) async {
+    final List<PlayLine> lines = _item.playLines;
+    final int li = _clamp(_lineIndex, lines.length);
+    final PlayLine? line = lines[li];
+    final int ei = _clamp(episodeIndex, line?.episodes.length ?? 0);
+    final QueueStore queue = context.read<QueueStore>();
+    final bool added = await queue.add(
+      QueueStore.of(
+        source: widget.source,
+        vodId: '${_item.id}',
+        vodName: _item.name,
+        lineIndex: li,
+        episodeIndex: ei,
+        lineName: line?.name ?? '',
+        episodeName: line?.episodes[ei].name ?? '',
+      ),
+    );
+    if (!mounted) return;
+    AppActions.snack(
+      context,
+      added
+          ? '已加入播放队列（${line?.episodes[ei].name ?? '第 ${ei + 1} 集'}）'
+          : '已在播放队列里',
+    );
   }
 
   // ---------------------------------------------------------------- 续播定位
@@ -590,6 +618,27 @@ class _DetailPageState extends State<DetailPage> {
             context,
             title: _item.name,
             year: _item.year,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Tooltip(
+          message: '把当前线路的下一集加进队列，播完本集自动接着看',
+          child: OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(minimumSize: const Size(0, 42)),
+            icon: const Icon(Icons.playlist_add, size: 18),
+            label: const Text('加入播放队列'),
+            onPressed: _item.hasPlayInfo
+                ? () {
+                    final List<PlayLine> lines = _item.playLines;
+                    final int li = _clamp(_lineIndex, lines.length);
+                    final int eps = lines[li].episodes.length;
+                    if (eps == 0) return;
+                    // 续播记录里记的是正在看的那集，下一集才是"接下来"。
+                    final int next =
+                        (record?.episodeIndex ?? 0) + 1;
+                    _addToQueue(next.clamp(0, eps - 1));
+                  }
+                : null,
           ),
         ),
       ],

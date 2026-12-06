@@ -7,20 +7,26 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 import '../../core/constants.dart';
 import '../../core/logger.dart';
+import '../../core/storage/screenshot_store.dart';
 import '../../core/storage/show_marks_store.dart';
 import '../../core/utils/encoding.dart';
 import '../../core/utils/text_utils.dart';
 import '../../data/models/play_line.dart';
 import '../../data/models/play_record.dart';
 import '../../data/models/play_task.dart';
+import '../../data/models/queue_entry.dart';
+import '../../data/models/vod_item.dart';
 import '../../data/models/vod_source.dart';
 import '../../data/repository/fallback_repository.dart';
+import '../../data/repository/vod_repository.dart';
 import '../../state/app_state.dart';
 import '../../state/history_store.dart';
+import '../../state/queue_store.dart';
 import '../../state/source_store.dart';
 import '../../state/watch_stats_store.dart';
 import 'player_controls_binding.dart';
 import 'player_environment.dart';
+import 'player_sheets.dart' show PlayerQueueSnapshot;
 
 /// 播放器状态与 media_kit 的桥接层。
 ///
@@ -35,9 +41,11 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
     required AppState app,
     required HistoryStore history,
     required SourceStore sources,
+    QueueStore? queue,
   })  : _app = app,
         _history = history,
         _sources = sources,
+        _queue = queue ?? QueueStore(),
         _task = task {
     _player = environment.createPlayer();
     // 先看上次用的倍速与画面比例：用户调过一次就该沿用，
@@ -46,8 +54,24 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
     _fit = _fitFromCode(app.lastFit);
     // 标记是同步读的，先让存储开始加载；真到了还没有的时候回落到播放记录。
     unawaited(ShowMarksStore.instance.ensureLoaded());
+    _loadQueueKeys();
     _bindStreams();
     _openCurrent();
+  }
+
+  /// 预读队列的 key 集合，供 [_onCompleted] 判断「队列里有没有下一部」。
+  ///
+  /// 不 await：队列文件很小，但首播不能被它拖住；读不完时 [_onCompleted]
+  /// 里的 [_refreshQueueKeys] 会补一次。
+  void _loadQueueKeys() {
+    _refreshQueueKeys();
+  }
+
+  void _refreshQueueKeys() {
+    _queueKeys
+      ..clear()
+      ..addAll(_queue.entries.map((QueueEntry e) => e.key));
+    _queueLoaded = true;
   }
 
   /// 外部依赖（播放内核 / 系统音量·亮度 / 时钟 / 一次性定时器）。
@@ -68,6 +92,16 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
 
   /// 资源站列表。跨源降级时要从这里找别的源。
   final SourceStore _sources;
+
+  /// 播放队列。自动下一集时优先消费它；队列为空时回落到「同一片下一集」。
+  ///
+  /// 不传时用一个空的 [QueueStore]（不落盘）：纯逻辑测试里不需要真实队列，
+  /// 而生产侧 [PlayerPage] 总是注入根上那个，行为不变。
+  final QueueStore _queue;
+
+  /// 队列是否已在本控制器生命周期内加载过（避免每次开播都重读一遍）。
+  bool _queueLoaded = false;
+  final Set<String> _queueKeys = <String>{};
 
   PlayTask _task;
   @override
@@ -1221,8 +1255,71 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
       _emit();
       return;
     }
-    if (_app.autoNextEpisode && _task.hasNext) {
-      next();
+    if (!_app.autoNextEpisode) return;
+    // 1) 播放队列：用户手动加进来的下一部 / 下一集，优先于「同一片下一集」。
+    unawaited(_nextFromQueue());
+  }
+
+  /// 队列里有就按队列走；没有就回落到「同一片下一集」。
+  Future<void> _nextFromQueue() async {
+    if (!_queueLoaded) _refreshQueueKeys();
+    final QueueEntry? queueNext = await _queue.pop();
+    if (_disposed) return;
+    if (queueNext != null) {
+      await _openQueueEntry(queueNext);
+      return;
+    }
+    if (_task.hasNext) next();
+  }
+
+  /// 打开队列里的一条：拉详情 → 构造新 [PlayTask] → 开播。
+  ///
+  /// 拉详情失败时不卡死：回落到「同一片下一集」（若还有），
+  /// 并保留这条队列项（下一轮再试）。
+  Future<void> _openQueueEntry(QueueEntry e) async {
+    final VodSource? source = _sources.byKey(e.sourceId);
+    if (source == null || !source.isUsable) {
+      AppLog.w('Player', 'queue entry source not found / unusable: ${e.key}');
+      if (_task.hasNext) next();
+      return;
+    }
+    final int vodId = int.tryParse(e.vodId) ?? 0;
+    if (vodId <= 0) {
+      AppLog.w('Player', 'queue entry has bad vod id: ${e.key}');
+      if (_task.hasNext) next();
+      return;
+    }
+    try {
+      final VodItem detail = await VodRepository.instance.ensureDetail(
+        source: source,
+        item: VodItem(id: vodId, name: e.vodName),
+      );
+      if (_disposed) return;
+      final int lines = detail.playLines.length;
+      final int line = e.lineIndex.clamp(0, lines <= 0 ? 0 : lines - 1);
+      final int eps = lines == 0 ? 0 : detail.playLines[line].episodes.length;
+      final int ep = e.episodeIndex.clamp(0, eps == 0 ? 0 : eps - 1);
+      _task = PlayTask(
+        source: source,
+        item: detail,
+        lineIndex: line,
+        episodeIndex: ep,
+      );
+      _crossSourceCount = 0;
+      _triedSourceIds.clear();
+      _fallbackChain = const <UrlFallback>[];
+      _fallbackIndex = -1;
+      _loadSkipMarks();
+      _emit();
+      await _openCurrent();
+    } on Object catch (err) {
+      AppLog.e('Player', 'queue entry failed: $err');
+      if (_disposed) return;
+      // 队列项保留（pop 已经把它拿走了，这里放回去）：
+      // 否则一次网络抖动就把用户排好的顺序弄丢了。
+      unawaited(_queue.add(e));
+      _refreshQueueKeys();
+      if (_task.hasNext) next();
     }
   }
 
@@ -1679,6 +1776,74 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
       sourceName: _task.source.name,
       watched: Duration(milliseconds: ms),
     ));
+  }
+
+  // ---------------------------------------------------------------- 播放队列
+
+  @override
+  PlayerQueueSnapshot get queue =>
+      PlayerQueueSnapshot(List<QueueEntry>.unmodifiable(_queue.entries), 0);
+
+  @override
+  Future<void> jumpToQueueEntry(String key) async {
+    if (_disposed) return;
+    if (!_queueLoaded) _refreshQueueKeys();
+    QueueEntry? entry;
+    for (final QueueEntry e in _queue.entries) {
+      if (e.key == key) {
+        entry = e;
+        break;
+      }
+    }
+    if (entry == null) return;
+    _recovering = false;
+    _retryingInPlace = false;
+    await _openQueueEntry(entry);
+  }
+
+  @override
+  Future<void> removeQueueEntry(String key) async {
+    await _queue.remove(key);
+    _refreshQueueKeys();
+    _emit();
+  }
+
+  @override
+  Future<void> clearQueue() async {
+    await _queue.clear();
+    _refreshQueueKeys();
+    _emit();
+  }
+
+  // ---------------------------------------------------------------- 截图
+
+  @override
+  Future<String?> captureScreenshot() async {
+    try {
+      // media_kit 的 screenshot 默认编成 JPEG（mpv 的 screenshot-raw 默认值），
+      // 这里要 PNG 以便保留透明 / 无损，再存到截图目录。
+      final Uint8List? jpg = await _player.screenshot();
+      if (jpg == null || jpg.isEmpty) {
+        _setNotice('截图失败（当前帧不可用）');
+        return null;
+      }
+      final String? path = await ScreenshotStore.instance.save(
+        bytes: jpg.toList(),
+        showTitle: _task.item.name,
+        lineName: _task.line?.name ?? '',
+        episodeName: _task.episode?.name ?? '',
+      );
+      if (path == null) {
+        _setNotice('截图保存失败');
+        return null;
+      }
+      _setNotice('截图已保存：$path');
+      return path;
+    } on Object catch (e) {
+      AppLog.e('Player', 'screenshot failed: $e');
+      _setNotice('截图失败');
+      return null;
+    }
   }
 
   // ---------------------------------------------------------------- 释放

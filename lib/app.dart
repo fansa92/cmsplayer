@@ -12,6 +12,7 @@ import 'state/browse_store.dart';
 import 'state/favorites_store.dart';
 import 'state/history_store.dart';
 import 'state/home_store.dart';
+import 'state/queue_store.dart';
 import 'state/rank_store.dart';
 import 'state/search_store.dart';
 import 'state/source_health_store.dart';
@@ -46,6 +47,10 @@ class _CmsPlayerAppState extends State<CmsPlayerApp> {
   /// 排序选择也能保留。
   late final RankStore _rankStore = RankStore();
 
+  /// 播放队列：手动加入的下一批要看的片子，详情页 / 收藏 / 历史都能往里加，
+  /// 播放器在「自动下一集」时优先消费它。跨页面共享，故挂在根上。
+  late final QueueStore _queueStore = QueueStore();
+
   /// 订阅：一个地址维护一批源，构造时要往 [SourceStore] 里并源。
   late final SubscriptionStore _subscriptionStore =
       SubscriptionStore(_sourceStore);
@@ -74,6 +79,8 @@ class _CmsPlayerAppState extends State<CmsPlayerApp> {
     unawaited(_subscriptionStore.refreshStale());
     await _favoritesStore.load();
     await _historyStore.load();
+    // 播放队列：开机把上次的队列读回来，跨 App 重启保留。
+    await _queueStore.load();
     // 片头片尾标记：播放器读它是同步的，启动时先加载好。
     await ShowMarksStore.instance.ensureLoaded();
     // 观看统计与源测速结果：文件都很小，一起读完，省得进页面时再等。
@@ -82,6 +89,17 @@ class _CmsPlayerAppState extends State<CmsPlayerApp> {
     // 同步配置只是读几个字符串，不值得塞进上面的 await 链里拖慢启动；
     // 但要保证同步页第一次打开时它已经就绪。
     _syncStore.load();
+    // 自动同步：上次开着的接着跑（间隔与开关都在 SettingsStore 里）。
+    // 放在 load() 之后：地址读进内存了才判断要不要挂定时器。
+    unawaited(_resumeAutoSync());
+  }
+
+  /// 按上次保存的开关与间隔恢复自动同步。地址为空时 [startAutoSync] 自己会拒绝。
+  Future<void> _resumeAutoSync() async {
+    final AppState app = _appState;
+    final int minutes = app.autoSyncIntervalMinutes;
+    if (!app.autoSyncEnabled || minutes <= 0) return;
+    await _syncStore.startAutoSync(intervalMinutes: minutes);
   }
 
   @override
@@ -94,6 +112,7 @@ class _CmsPlayerAppState extends State<CmsPlayerApp> {
     _searchStore.dispose();
     _favoritesStore.dispose();
     _historyStore.dispose();
+    _queueStore.dispose();
     _syncStore.dispose();
     _rankStore.dispose();
     super.dispose();
@@ -111,6 +130,7 @@ class _CmsPlayerAppState extends State<CmsPlayerApp> {
         ChangeNotifierProvider<SearchStore>.value(value: _searchStore),
         ChangeNotifierProvider<FavoritesStore>.value(value: _favoritesStore),
         ChangeNotifierProvider<HistoryStore>.value(value: _historyStore),
+        ChangeNotifierProvider<QueueStore>.value(value: _queueStore),
         ChangeNotifierProvider<SyncStore>.value(value: _syncStore),
         ChangeNotifierProvider<RankStore>.value(value: _rankStore),
       ],

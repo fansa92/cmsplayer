@@ -9,6 +9,7 @@ class VodCard extends StatelessWidget {
     super.key,
     required this.item,
     required this.onTap,
+    this.onLongPress,
     this.headers = const <String, String>{},
     this.progress = 0,
     this.sourceLabel,
@@ -17,6 +18,9 @@ class VodCard extends StatelessWidget {
 
   final VodItem item;
   final VoidCallback onTap;
+
+  /// 长按回调（收藏页用：加入播放队列）。null 时不可长按。
+  final VoidCallback? onLongPress;
   final Map<String, String> headers;
 
   /// 0~1 的续播进度，大于 0 时在海报底部画进度条。
@@ -53,6 +57,7 @@ class VodCard extends StatelessWidget {
         child: ExcludeSemantics(
           child: InkWell(
             onTap: onTap,
+            onLongPress: onLongPress,
             hoverColor: theme.colorScheme.primary.withValues(alpha: 0.08),
             borderRadius: BorderRadius.circular(10),
             child: Column(
