@@ -814,4 +814,20 @@ class FakeBinding extends ChangeNotifier implements PlayerControlsBinding {
     calls.add('captureScreenshot');
     return null;
   }
+
+  bool recordingGif = false;
+
+  @override
+  Future<bool> startGifRecording() async {
+    calls.add('startGifRecording');
+    recordingGif = true;
+    return true;
+  }
+
+  @override
+  Future<String?> stopGifRecording() async {
+    calls.add('stopGifRecording');
+    recordingGif = false;
+    return null;
+  }
 }

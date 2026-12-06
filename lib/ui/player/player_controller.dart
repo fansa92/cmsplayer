@@ -16,6 +16,7 @@ import '../../data/models/play_record.dart';
 import '../../data/models/play_task.dart';
 import '../../data/models/queue_entry.dart';
 import '../../data/models/vod_item.dart';
+import '../../data/media/gif_recorder.dart';
 import '../../data/models/vod_source.dart';
 import '../../data/repository/fallback_repository.dart';
 import '../../data/repository/vod_repository.dart';
@@ -46,7 +47,11 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
         _history = history,
         _sources = sources,
         _queue = queue ?? QueueStore(),
-        _task = task {
+        _task = task,
+        // 无痕状态取开播快照，播中途改设置不影响本次会话。
+        _incognito = app.incognito,
+        // 音频模式同样取快照：中途开视频得重建视频输出层，太折腾。
+        _audioOnly = app.audioOnly {
     _player = environment.createPlayer(
       PlayerEnvironment.playerConfiguration(libass: app.libassSubtitles),
     );
@@ -123,6 +128,10 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
         _player,
         configuration: VideoControllerConfiguration(
           enableHardwareAcceleration: _app.hardwareDecode,
+          // 音频模式：`vo=null` 关掉视频输出，只留解码 + 音频。
+          // 开着时通勤 / 做家务这类「人在听不在看」的场景能省下可观的
+          // 电量与发热。
+          vo: _audioOnly ? 'null' : null,
         ),
       );
 
@@ -182,6 +191,17 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
   int? _audioSampleRate;
 
   bool _disposed = false;
+
+  /// 本控制器是否只输出音频（不渲染画面）。开播时取一次快照。
+  final bool _audioOnly;
+
+  /// 本控制器是否处于无痕模式。开播时取一次快照。
+  ///
+  /// 刻意不用 `_app.incognito` 而是快照：用户在播放中途关掉无痕，已经
+  /// 播的这半小时应当继续保持无痕。否则「临时借号看一部片」的常见用法
+  /// （看完再关）会漏出中间那段进度，而用户关开关的动作恰恰发生在
+  /// 退出播放页之前。
+  final bool _incognito;
   DateTime _lastHistoryWrite = DateTime.fromMillisecondsSinceEpoch(0);
   bool _resumeApplied = false;
 
@@ -760,7 +780,22 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
     ];
     // 选中的那条可能随着切集消失了，落回第一条真实轨。
     if (_audioId != null && !_audioById.containsKey(_audioId)) _audioId = null;
-    _audioId ??= audio.isEmpty ? null : audio.first.id;
+    _audioId ??= audio.isEmpty ? null : _rememberedAudioId(audio);
+  }
+
+  /// 按上次选的**标题**找音轨。找不到（这片没有对应音轨）时回落第一条。
+  ///
+  /// id 是 mpv 按播放列表顺序编的，同一部片在不同资源站上顺序常常不同，
+  /// 按 id 记会张冠李戴；标题是容器里写的元数据，跨源稳定。
+  String? _rememberedAudioId(List<AudioTrack> audio) {
+    if (audio.isEmpty) return null;
+    if (!_app.settings.rememberAudioTrack) return audio.first.id;
+    final String want = _app.settings.lastAudioTitle;
+    if (want.isEmpty) return audio.first.id;
+    for (int i = 0; i < audio.length; i++) {
+      if (_audioLabel(audio[i], i) == want) return audio[i].id;
+    }
+    return audio.first.id;
   }
 
   /// 声道数兜底：demux-channels 缺失时用 demux-channel-count 拼一个可读串。
@@ -817,10 +852,26 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
       ));
     }
     _subtitleTracks = list;
-    // 选中的轨可能随着切集消失了，落回「关闭」。
+    // 选中的轨可能随着切集消失了：先按记忆里那个标题找一圈，找不到才
+    // 落回「关闭」。直接落回关闭会让「习惯看字幕的人」每次换集都要
+    // 重新开一次。
     if (_subtitleId != 'no' && !_subtitleById.containsKey(_subtitleId)) {
-      _subtitleId = 'no';
+      _subtitleId = _rememberedSubtitleId(list);
     }
+  }
+
+  /// 按上次选的**标题**找字幕轨。找不到回落「关闭」。
+  ///
+  /// 「上次主动关了字幕」也当一种记忆：那种人不该每次换片又被自动
+  /// 开的字幕打扰。'no' 这个值就是为这个场景保留的。
+  String _rememberedSubtitleId(List<PlayerSubtitleTrack> list) {
+    if (!_app.settings.rememberSubtitle) return 'no';
+    final String want = _app.settings.lastSubtitleTitle ?? '';
+    if (want.isEmpty) return 'no';
+    for (final PlayerSubtitleTrack t in list) {
+      if (t.label == want) return t.id;
+    }
+    return 'no';
   }
 
   @override
@@ -840,10 +891,27 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
     if (track == null) return;
     _subtitleId = id;
     _emit();
+    _rememberSubtitle();
     try {
       await _player.setSubtitleTrack(track);
     } on Object catch (e) {
       AppLog.e('Player', 'setSubtitleTrack failed: $e');
+    }
+  }
+
+  /// 记住用户选的字幕轨（按标题；关闭也记，见 [_rememberedSubtitleId]）。
+  void _rememberSubtitle() {
+    if (!_app.settings.rememberSubtitle) return;
+    if (_incognito) return;
+    if (_subtitleId == 'no') {
+      unawaited(_app.settings.setLastSubtitleTitle('no'));
+      return;
+    }
+    for (final PlayerSubtitleTrack t in _subtitleTracks) {
+      if (t.id == _subtitleId) {
+        unawaited(_app.settings.setLastSubtitleTitle(t.label));
+        return;
+      }
     }
   }
 
@@ -1134,6 +1202,7 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
       _player,
       configuration: VideoControllerConfiguration(
         enableHardwareAcceleration: hardware,
+        vo: _audioOnly ? 'null' : null,
       ),
     );
   }
@@ -1624,11 +1693,26 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
     if (track == null || _audioId == id) return;
     _audioId = id;
     _emit();
+    _rememberAudio(track);
     try {
       await _player.setAudioTrack(track);
     } on Object catch (e) {
       AppLog.e('Player', 'setAudioTrack failed: $e');
     }
+  }
+
+  /// 记住用户选的音轨（按标题）。fire-and-forget，不挡按钮反馈。
+  void _rememberAudio(AudioTrack track) {
+    if (!_app.settings.rememberAudioTrack) return;
+    final int index = _audioTracks.indexWhere(
+      (PlayerAudioTrack t) => t.id == track.id,
+    );
+    if (index < 0) return;
+    final String label = _audioTracks[index].label;
+    // 无痕模式同样不留：记忆写在全局设置里，会被同步、会在别的设备上
+    // 生效，「看过什么」会从音轨偏好上漏出来。
+    if (_incognito) return;
+    unawaited(_app.settings.setLastAudioTitle(label));
   }
 
   /// 长按临时提速。松手由 [endBurstRate] 还原。
@@ -1898,6 +1982,9 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
 
   void _writeHistory({bool force = false, bool finished = false}) {
     if (_disposed && !force) return;
+    // 无痕模式不留任何痕迹：历史记录既是「继续观看」的数据源，也是跨
+    // 设备同步的内容，写进去就等于在别人设备上也能看到。
+    if (_incognito) return;
     final PlayEpisode? episode = _task.episode;
     final PlayLine? line = _task.line;
     if (episode == null || line == null) return;
@@ -1942,6 +2029,8 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
   ///
   /// 攒够 [K.watchFlushMs] 才交给 [WatchStatsStore]，避免每秒写盘。
   void _trackWatchTime(Duration position) {
+    // 无痕模式不进统计：统计页会显示片名，那就不是无痕了。
+    if (_incognito) return;
     final int ms = position.inMilliseconds;
     final int last = _lastTickMs;
     _lastTickMs = ms;
@@ -2034,6 +2123,125 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
     }
   }
 
+  // ---------------------------------------------------------------- GIF 录制
+
+  /// 正在进行的 GIF 录制。null 表示没在录。
+  GifRecorder? _gifRecorder;
+
+  /// 抓帧定时器。按 [GifRecorder.fps] 跳。
+  Timer? _gifTick;
+
+  /// 录制的目标宽度。高度由画面比例推导（见 [_startGifCapture]）。
+  static const int _gifWidth = 480;
+
+  /// 最长录几秒。超时自动收尾，避免忘停下一秒几 MB。
+  static const Duration _gifMaxDuration = Duration(seconds: 10);
+
+  /// 抓帧超时（单帧）。内核卡住时不干等。
+  static const Duration _gifFrameTimeout = Duration(seconds: 3);
+
+  /// 录制的总时长定时器（[_gifMaxDuration] 到点自动停）。
+  Timer? _gifDeadline;
+
+  /// 是否正在录 GIF。
+  bool get recordingGif => _gifRecorder != null;
+
+  /// 开始录 GIF。已在录时返回 false。
+  ///
+  /// 采集的是**原始 BGRA 像素**（`screenshot(format: null)`），不是编码后
+  /// 的 JPEG/PNG —— 后者每一步都要过一次编解码，既慢又让画质白受一轮
+  /// 有损压缩。m4v 的尺寸交给 [GifRecorder] 缩放，这里只负责按帧收。
+  Future<bool> startGifRecording() async {
+    if (_gifRecorder != null) return false;
+    if (_videoWidth == null || _videoHeight == null || _videoWidth! <= 0) {
+      _setNotice('画面还没就绪，稍等一下再录');
+      return false;
+    }
+    // 按源比例算高度，避免拉伸；取偶数是给缩放器行个方便。
+    final int h =
+        (_gifWidth * _videoHeight! / _videoWidth!).round().clamp(2, 4096);
+    final int height = h.isEven ? h : h + 1;
+    final GifRecorder recorder = GifRecorder(
+      width: _gifWidth,
+      height: height,
+    );
+    _gifRecorder = recorder;
+    _emit();
+
+    // 先塞一帧：否则最短录制（立刻停）会一帧都没有。
+    await _grabFrame(recorder);
+    _gifTick = environment.createTimer(
+      Duration(milliseconds: 1000 ~/ GifRecorder.fps),
+      () => _grabFrame(recorder),
+    );
+    _gifDeadline =
+        environment.createTimer(_gifMaxDuration, () => stopGifRecording());
+    _setNotice('开始录制 GIF（最长 ${_gifMaxDuration.inSeconds} 秒）');
+    return true;
+  }
+
+  /// 抓一帧塞进录制器。抓取失败只记日志，不中断录制：
+  /// 单帧失败多半是内核正在重连，下一帧还会来。
+  Future<void> _grabFrame(GifRecorder recorder) async {
+    if (_disposed || _gifRecorder != recorder) return;
+    try {
+      final Uint8List? raw =
+          await _player.screenshot(format: null).timeout(_gifFrameTimeout);
+      if (raw == null || raw.isEmpty) return;
+      // screenshot(format: null) 给的是**当前窗口尺寸**的原始 BGRA，
+      // 不是 GIF 的输出尺寸；缩放交给 GifRecorder。用户录制中途拖过
+      // 窗口的话每帧尺寸都可能变，所以尺寸每帧都重新读，不能缓存。
+      final int? sw = _videoWidth;
+      final int? sh = _videoHeight;
+      if (sw == null || sh == null || sw <= 0 || sh <= 0) return;
+      recorder.addFrame(raw, srcW: sw, srcH: sh);
+    } on Object catch (e) {
+      AppLog.d('Player', 'gif frame skipped: $e');
+    }
+  }
+
+  /// 停止录制并落盘。返回文件路径，没在录或一帧没有时返回 null。
+  Future<String?> stopGifRecording() async {
+    final GifRecorder? recorder = _gifRecorder;
+    if (recorder == null) return null;
+    _gifRecorder = null;
+    _gifTick?.cancel();
+    _gifTick = null;
+    _gifDeadline?.cancel();
+    _gifDeadline = null;
+    _emit();
+
+    // 编码可能要几十毫秒，给个提示让人知道在干活。
+    _setNotice('正在生成 GIF…');
+    try {
+      final Uint8List? bytes = recorder.finish();
+      if (bytes == null || bytes.isEmpty) {
+        recorder.dispose();
+        _setNotice('没抓到可用画面');
+        return null;
+      }
+      final String? path = await ScreenshotStore.instance.save(
+        bytes: bytes,
+        showTitle: _task.item.name,
+        lineName: _task.line?.name ?? '',
+        episodeName: _task.episode?.name ?? '',
+        extension: 'gif',
+      );
+      recorder.dispose();
+      if (path == null) {
+        _setNotice('GIF 保存失败');
+        return null;
+      }
+      _setNotice('GIF 已保存：$path');
+      return path;
+    } on Object catch (e) {
+      AppLog.e('Player', 'gif encode failed: $e');
+      recorder.dispose();
+      _setNotice('GIF 生成失败');
+      return null;
+    }
+  }
+
   // ---------------------------------------------------------------- 释放
 
   Future<void> restoreBrightness() async {
@@ -2059,6 +2267,15 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
     _noticeTimer = null;
     _sleepTick?.cancel();
     _sleepTick = null;
+    // 录到一半退出播放页：停掉抓帧与到点定时，并丢半成品。不落盘是刻
+    // 意的 —— 用户没按「停止」，那段东西不该被当成成品保存。否则每次
+    // 误触返回都会在截图目录里多一个几 MB 的残次品。
+    _gifTick?.cancel();
+    _gifTick = null;
+    _gifDeadline?.cancel();
+    _gifDeadline = null;
+    _gifRecorder?.dispose();
+    _gifRecorder = null;
     for (final StreamSubscription<Object?> sub in _subs) {
       unawaited(sub.cancel());
     }

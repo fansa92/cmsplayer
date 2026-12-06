@@ -201,6 +201,12 @@ class K {
   static const String prefLastRate = 'last_rate';
   static const String prefLastFit = 'last_fit';
   static const String prefLibassSubtitles = 'libass_subtitles';
+  static const String prefIncognito = 'incognito_mode';
+  static const String prefAudioOnly = 'audio_only_mode';
+  static const String prefRememberAudioTrack = 'remember_audio_track';
+  static const String prefRememberSubtitle = 'remember_subtitle';
+  static const String prefLastAudioTitle = 'last_audio_title';
+  static const String prefLastSubtitleTitle = 'last_subtitle_title';
 
   /// 截图保存目录与字节上限（自动清掉最旧的）。
   static const String prefScreenshotMaxBytes = 'screenshot_max_bytes';

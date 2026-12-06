@@ -218,6 +218,16 @@ abstract class PlayerControlsBinding implements Listenable {
   /// 抓当前帧存成 PNG，返回落盘路径（失败返回 null，调用方弹提示）。
   Future<String?> captureScreenshot();
 
+  // ---------------------------------------------------------------- GIF
+  /// 是否正在录 GIF。控制栏据此显示「停止录制」。
+  bool get recordingGif;
+
+  /// 开始录 GIF。已在录时返回 false。
+  Future<bool> startGifRecording();
+
+  /// 停止录制并落盘，返回路径（没在录或一帧没有时返回 null）。
+  Future<String?> stopGifRecording();
+
   void startSeek();
   void updateSeek(Duration delta);
   void commitSeek();

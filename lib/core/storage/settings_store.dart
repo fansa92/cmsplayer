@@ -154,6 +154,81 @@ class SettingsStore {
     await _prefs?.setBool(K.prefLibassSubtitles, v);
   }
 
+  /// 无痕模式：播放不进历史记录、不计观看统计、不进同步。
+  ///
+  /// VOD 场景的真实用途不是「隐私浏览」而是**借号 / 公用设备**：在朋友
+  /// 电脑上登了自己的号，看过的片不该留在对方的「继续观看」里；或者
+  /// 一台机器几个人用，某次不想污染别人的推荐列表。
+  ///
+  /// 刻意做成即时开关而不是登录态：用户就想临时放一部片，不值得为它
+  /// 切换账号。
+  bool get incognito => _prefs?.getBool(K.prefIncognito) ?? false;
+
+  Future<void> setIncognito(bool v) async {
+    await _prefs?.setBool(K.prefIncognito, v);
+  }
+
+  /// 音频模式：只解码音频不渲染视频画面。
+  ///
+  /// VOD 场景的真实用途是**听剧** —— 通勤、做家务、睡前，人并不在看画面。
+  /// 关掉视频输出后解码负担大降，发热和耗电都明显下来（一部 45 分钟
+  /// 的片子省下的电量在手机上很可观），后台播放也不会因为抢渲染资源
+  /// 被系统杀。
+  ///
+  /// 与「后台播放」是两件事：前者是省电，后者是锁屏后继续放。这里只做
+  /// 前者。
+  bool get audioOnly => _prefs?.getBool(K.prefAudioOnly) ?? false;
+
+  Future<void> setAudioOnly(bool v) async {
+    await _prefs?.setBool(K.prefAudioOnly, v);
+  }
+
+  /// 换集 / 换片时沿用上次选的音轨。
+  ///
+  /// 多语言片源（国 / 粤 / 英轨）每集都手切一遍很烦。
+  ///
+  /// 按「音轨标题」而非 id 记忆：id 是 mpv 按轨道顺序编的，同一部片在
+  /// 不同资源站上轨道顺序往往不同。
+  bool get rememberAudioTrack =>
+      _prefs?.getBool(K.prefRememberAudioTrack) ?? true;
+
+  Future<void> setRememberAudioTrack(bool v) async {
+    await _prefs?.setBool(K.prefRememberAudioTrack, v);
+  }
+
+  /// 换集 / 换片时沿用上次选的字幕轨（含「关闭」）。
+  ///
+  /// 同上，按标题而非 id 记忆。
+  bool get rememberSubtitle =>
+      _prefs?.getBool(K.prefRememberSubtitle) ?? true;
+
+  Future<void> setRememberSubtitle(bool v) async {
+    await _prefs?.setBool(K.prefRememberSubtitle, v);
+  }
+
+  // ---------------- 上次选的音轨 / 字幕 ----------------
+  //
+  // 记标题而不是 media_kit 的轨道 id。id 是 mpv 按播放列表顺序编的，
+  // 同一部片换个资源站顺序就可能变，按 id 记会张冠李戴；标题是容器里
+  // 写的元数据，跨源稳定（缺失时 _audioLabel / _subtitleLabel 会退化成
+  // 「音轨 N / 字幕 N」，那种情况下记忆本来就没意义，匹配不上就不用）。
+
+  /// 上次用的音轨标题。空串表示还没记过或记的是「自动」。
+  String get lastAudioTitle =>
+      _prefs?.getString(K.prefLastAudioTitle) ?? '';
+
+  Future<void> setLastAudioTitle(String v) async {
+    await _prefs?.setString(K.prefLastAudioTitle, v);
+  }
+
+  /// 上次用的字幕标题。空串表示还没记过；'no' 表示上次主动关闭了字幕。
+  String? get lastSubtitleTitle =>
+      _prefs?.getString(K.prefLastSubtitleTitle);
+
+  Future<void> setLastSubtitleTitle(String v) async {
+    await _prefs?.setString(K.prefLastSubtitleTitle, v);
+  }
+
   bool get multiSourceSearch =>
       _prefs?.getBool(K.prefMultiSourceSearch) ?? false;
 

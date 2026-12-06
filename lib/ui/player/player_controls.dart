@@ -704,6 +704,27 @@ class _PlayerControlsState extends State<PlayerControls> {
                           },
                         ),
                         const SizedBox(width: 8),
+                        if (controller.recordingGif)
+                          PlayerPillButton(
+                            label: '停止',
+                            icon: Icons.stop_circle_outlined,
+                            active: true,
+                            tooltip: '结束录制并保存 GIF（最长 10 秒）',
+                            onTap: () {
+                              _stopGif();
+                              _scheduleHide();
+                            },
+                          )
+                        else
+                          PlayerPillButton(
+                            label: 'GIF',
+                            icon: Icons.gif_box_outlined,
+                            tooltip: '录一段 GIF 动图，最长 10 秒',
+                            onTap: () {
+                              _startGif();
+                              _scheduleHide();
+                            },
+                          ),
                         PlayerPillButton(
                           label: '截图',
                           icon: Icons.photo_camera,
@@ -819,6 +840,19 @@ class _PlayerControlsState extends State<PlayerControls> {
 
   void _openQueueSheet() {
     showQueueSheet(context, controller: controller);
+  }
+
+  Future<void> _startGif() async {
+    final bool ok = await controller.startGifRecording();
+    if (!mounted) return;
+    // 控制器已经在自己的 notice 里说明了失败原因，这里不重复弹。
+    if (ok) _showOsd('录制中');
+  }
+
+  Future<void> _stopGif() async {
+    final String? path = await controller.stopGifRecording();
+    if (!mounted) return;
+    if (path != null) _showOsd('GIF 已保存');
   }
 
   Future<void> _captureScreenshot() async {

@@ -81,6 +81,30 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  bool get incognito => _settings.incognito;
+
+  Future<void> setIncognito(bool v) async {
+    await _settings.setIncognito(v);
+    notifyListeners();
+  }
+
+  bool get audioOnly => _settings.audioOnly;
+
+  Future<void> setAudioOnly(bool v) async {
+    await _settings.setAudioOnly(v);
+    notifyListeners();
+  }
+
+  Future<void> setRememberAudioTrack(bool v) async {
+    await _settings.setRememberAudioTrack(v);
+    notifyListeners();
+  }
+
+  Future<void> setRememberSubtitle(bool v) async {
+    await _settings.setRememberSubtitle(v);
+    notifyListeners();
+  }
+
   bool get multiSourceSearch => _settings.multiSourceSearch;
 
   Future<void> setMultiSourceSearch(bool v) async {

@@ -57,13 +57,17 @@ class ScreenshotStore {
 
   /// 保存一帧，返回落盘的文件路径。
   ///
-  /// [frame] 是 media_kit 解码出的 [VideoFrame] 字节（PNG 编码在调用方做，
-  /// 这里只管落盘与命名）。传空字节不写盘，返回 null。
+  /// [extension] 默认 `png`；GIF 动图录制传 `gif`。文件命名规则一致，
+  /// 只有后缀不同 —— 目的就是让动图和截图像片一样按片名 / 线路 / 集名
+  /// 分组躺在同一个目录里，用户翻文件时不用猜哪个是什么。
+  ///
+  /// 传空字节不写盘，返回 null。
   Future<String?> save({
     required List<int> bytes,
     required String showTitle,
     String lineName = '',
     String episodeName = '',
+    String extension = 'png',
     DateTime? at,
   }) async {
     if (bytes.isEmpty) return null;
@@ -78,7 +82,7 @@ class ScreenshotStore {
       if (ep.isNotEmpty) ep,
       _stamp(stamp),
     ].join('-') +
-        '.png';
+        '.$extension';
     final File file = File(p.join(dir.path, name));
     try {
       await file.writeAsBytes(bytes, flush: true);

@@ -226,6 +226,40 @@ class _SettingsPageState extends State<SettingsPage> {
             value: app.libassSubtitles,
             onChanged: (bool v) => app.setLibassSubtitles(v),
           ),
+          SwitchListTile(
+            secondary: const Icon(Icons.headphones_outlined),
+            title: const Text('音频模式'),
+            subtitle: const Text(
+              '不渲染画面，只解码音频：通勤、做家务时省电省发热',
+            ),
+            value: app.settings.audioOnly,
+            onChanged: (bool v) => app.setAudioOnly(v),
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.visibility_off_outlined),
+            title: const Text('无痕模式'),
+            subtitle: const Text(
+              '播放不进历史、不计观看统计、不进同步；适合借用或公用设备',
+            ),
+            value: app.settings.incognito,
+            onChanged: (bool v) => app.setIncognito(v),
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.audiotrack_outlined),
+            title: const Text('沿用音轨选择'),
+            subtitle: const Text('换集 / 换片时自动选中上次那条音轨'),
+            value: app.settings.rememberAudioTrack,
+            onChanged: (bool v) => app.setRememberAudioTrack(v),
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.subtitles_outlined),
+            title: const Text('沿用字幕选择'),
+            subtitle: const Text(
+              '换集 / 换片时自动选中上次那条字幕，含「上次关闭」',
+            ),
+            value: app.settings.rememberSubtitle,
+            onChanged: (bool v) => app.setRememberSubtitle(v),
+          ),
           if (PlatformInfo.isDesktop) ...<Widget>[
             const _SectionLabel('桌面'),
             SwitchListTile(

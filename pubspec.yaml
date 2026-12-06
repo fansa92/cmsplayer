@@ -30,6 +30,10 @@ dependencies:
 
   # ---------- 播放器辅助（音量 / 亮度 / 常亮 / 桌面窗口 / 电量） ----------
   screen_brightness: ^2.1.11
+
+  # 取片段生成 GIF 动图：唯一需要的是「把若干帧编成 GIF」这一件事，
+  # image 是 Dart 生态的标准选择，且已作为 archive 的传递依赖在本地。
+  image: ^4.13.0
   volume_controller: ^3.7.1
   wakelock_plus: ^1.2.8
   window_manager: ^0.5.2
