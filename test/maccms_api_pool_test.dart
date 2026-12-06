@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+
 
 import 'package:cms_player/data/api/maccms_api.dart';
 import 'package:cms_player/data/models/vod_source.dart';
@@ -94,6 +96,43 @@ void main() {
         reason: '自建池不该被注入 client 的 dispose 牵连',
       );
       again.dispose();
+    });
+
+    test('POST 的请求体会被转发（不静默丢弃）', () async {
+      // 这个用例防的是 _PerSourceClient.send() 丢掉 body 的回归。
+      // 本项目目前只用 GET，所以丢 body 不会立刻暴露；但 macCMS 有写操作
+      // 接口，将来加 POST 时「服务端像没收到参数」极难排查。
+      final HttpServer server =
+          await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      String? receivedBody;
+      String? receivedMethod;
+      server.listen((HttpRequest req) async {
+        receivedMethod = req.method;
+        receivedBody = await utf8.decodeStream(req);
+        req.response.headers.contentType =
+            ContentType('application', 'json', charset: 'utf-8');
+        // ping 的判定要分类非空或 total>0，否则拿到 200 也算不可达。
+        req.response.write('{"code":1,"total":1,"list":[],'
+            '"class":[{"type_id":1,"type_name":"电影"}]}');
+        await req.response.close();
+      });
+
+      final VodSource source = sourceWith('postbody')
+          .copyWith(api: 'http://127.0.0.1:${server.port}/api.php');
+      final MacCmsApi api = MacCmsApi(source);
+
+      // 用 http.Request 塞一个 POST + body，直接过 _PerSourceClient.send()。
+      final http.Response r = await api.debugClient.post(
+        Uri.parse(source.api),
+        body: 'wd=测试&ac=detail',
+      );
+      expect(r.statusCode, 200);
+      expect(receivedMethod, 'POST');
+      expect(receivedBody, 'wd=测试&ac=detail',
+          reason: '请求体必须被转发，不能静默丢弃');
+
+      api.dispose();
+      await server.close(force: true);
     });
 
     test('注入 client 关闭后，自建池仍可用（回归防护）', () async {

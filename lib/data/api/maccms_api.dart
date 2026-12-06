@@ -97,6 +97,10 @@ class MacCmsApi {
   /// 调用方注入的 client（测试用）；为 null 表示用的是按源池子里的那个。
   final http.Client? _injected;
 
+  /// 这个实例实际在用的 client。仅供测试观测分池行为。
+  @visibleForTesting
+  http.Client get debugClient => _client;
+
   // ------------------------------------------------------------ 兼容性记忆
 
   /// 每个源记住「哪种 ac 真的能拿到播放地址」，默认 `detail`。
@@ -656,6 +660,19 @@ class _PerSourceClient extends http.BaseClient {
       if (k.toLowerCase() == 'content-length') return;
       req.headers.set(k, v);
     });
+    // 请求体必须转发。丢弃它不会立刻暴露 —— 本项目目前只用 GET，
+    // 但 macCMS 有写操作接口，将来加 POST 时 body 会静默消失，症状是
+    // 「服务端像没收到参数」，极难查。逐块 pump 而不是一次性 read()：
+    // 请求体可能很大，全读进内存再发没意义。
+    if (request case final http.Request withBody) {
+      // http.Request：字节已在内存里，直接灌进去。
+      if (withBody.bodyBytes.isNotEmpty) {
+ req.add(withBody.bodyBytes);
+      }
+    } else {
+      // 其它 BaseRequest（StreamedRequest 等）：按流转发。
+      await request.finalize().forEach(req.add);
+    }
     final HttpClientResponse r = await req.close();
     // HttpHeaders 是大小写不敏感的多值映射，转成 http 包要的普通 Map。
     // 同名多值（set-cookie 之类）在这里用逗号拼起来，与浏览器头语义一致；
@@ -664,10 +681,15 @@ class _PerSourceClient extends http.BaseClient {
     r.headers.forEach((String k, List<String> vs) {
       headers[k] = vs.join(', ');
     });
+    // -1 表示「长度未知」（分块编码 chunked）。http 包的
+    // BaseResponse 对负值直接抛 Invalid content length，而它自己的
+    // 文档里「长度未知」的表示法是 null。少了这个转换，任何用分块
+    // 编码回响应的资源站都会整站打不开 —— macCMS 老站确实有分块输出。
+    final int contentLength = r.contentLength;
     return http.StreamedResponse(
       r,
       r.statusCode,
-      contentLength: r.contentLength,
+      contentLength: contentLength < 0 ? null : contentLength,
       reasonPhrase: r.reasonPhrase,
       request: request,
       headers: headers,
