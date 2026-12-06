@@ -81,6 +81,29 @@ class K {
   /// 想分开设需要改它的私有实现，不值得。
   static const int mpvBufferBytes = 128 * 1024 * 1024;
 
+  /// 硬解失败的错误特征。出现这些字样就地关掉硬解重开一次。
+  ///
+  /// macCMS 资源站大量源是老编码（H.263 / Xvid / RMVB 转录）或参数诡异
+  /// 的 H.264，硬解在部分机器上直接花屏或黑屏。原来这种情况只能报
+  /// "播放失败"，用户得自己去设置里关硬解再回来 —— 中间隔着一次退出
+  /// 播放、改设置、重新找片，绝大多数人就卡死在这了。
+  ///
+  /// 特征词用小写匹配，覆盖 ffmpeg / mpv 在不同平台上的常见措辞。
+  static const List<String> hwdecodeFailureHints = <String>[
+    'hardware accelerator',
+    'failed to initialize hw',
+    'error initializing hardware',
+    'no hardware decode',
+    'hwdec',
+    'could not init video out',
+    'unsupported pixel format',
+    'vaapi',
+    'cuda ',
+    'd3d11va',
+    'videotoolbox',
+    'mediacodec',
+  ];
+
   /// 进度流分频（毫秒）。
   ///
   /// mpv 的 position 事件随帧到来，60fps 下每秒 60 次。控制栏只需要
@@ -177,6 +200,7 @@ class K {
   static const String prefExactSearch = 'exact_search';
   static const String prefLastRate = 'last_rate';
   static const String prefLastFit = 'last_fit';
+  static const String prefLibassSubtitles = 'libass_subtitles';
 
   /// 截图保存目录与字节上限（自动清掉最旧的）。
   static const String prefScreenshotMaxBytes = 'screenshot_max_bytes';

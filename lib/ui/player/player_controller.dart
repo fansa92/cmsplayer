@@ -48,7 +48,7 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
         _queue = queue ?? QueueStore(),
         _task = task {
     _player = environment.createPlayer(
-      PlayerEnvironment.playerConfiguration(),
+      PlayerEnvironment.playerConfiguration(libass: app.libassSubtitles),
     );
     // 先看上次用的倍速与画面比例：用户调过一次就该沿用，
     // 「默认倍速」只是没记过时的起点。
@@ -627,6 +627,10 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
     _subs.add(_player.stream.error.listen((String e) {
       AppLog.e('Player', 'media error: $e');
       if (_disposed) return;
+      // 硬解失败先试软解：资源站大量老编码在部分机器上硬解直接花屏 /
+      // 黑屏，而这本来只需关个开关就能继续看。自动替用户关掉这一次，
+      // 只影响本次会话（不写设置），下次开播仍按用户的偏好来。
+      if (_maybeFallbackToSoftware(e)) return;
       // 已经播起来（有进度）后出错，多半是瞬时网络错误（分片超时、
       // 网络抖动等），mpv 往往能自行恢复。这里原地重开当前地址并
       // 续播，不走降级链，避免看着看着被自动换线路/换源。
@@ -967,7 +971,11 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
       return;
     }
 
-    final String? url = resolveRawUrl(episode.url);
+    // 预读命中时直接用缓存地址，省掉解析接口那一次 HTTP 往返。
+    // 没命中（首次打开、预读失败、换过线路）就走完整解析。
+    final String cached = _takePrefetchedUrl(episode);
+    final String? url =
+        cached.isNotEmpty ? cached : resolveRawUrl(episode.url);
     if (url == null) {
       _error = '该集没有有效的播放地址';
       _starting = false;
@@ -980,6 +988,25 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
       // 打开时直接抛了异常：降级链照样走一遍。
       await _handleFailure(_error ?? '无法打开视频');
     }
+  }
+
+  /// 取出预读好的地址，没有则返回空串。
+  ///
+  /// 取出即清空：预读结果只对**紧接着的一次打开**有效，隔了一次再用
+  /// 就可能已经是旧线路 / 旧源的地址。
+  ///
+  /// [episode] 用来核对身份：用户中途换了线路、换了源，这条预读对应
+  /// 的就不是即将打开的那一集，不能拿来用。核对方式是比 url 原文 ——
+  /// 同一集的 url 原文必然相同，不同线路的同序号集 url 不同。
+  String _takePrefetchedUrl(PlayEpisode episode) {
+    final String? cached = _prefetchedNextUrl;
+    _prefetchedNextUrl = null;
+    if (cached == null || cached.isEmpty) return '';
+    if (_prefetchedForUrl != episode.url) {
+      AppLog.d('Player', 'prefetch dropped: episode changed');
+      return '';
+    }
+    return cached;
   }
 
   /// 打开一个地址。返回 false 表示 `open` 阶段直接抛了异常。
@@ -1002,6 +1029,9 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
     _emitPositionNow();
 
     _lastOpenAt = environment.now();
+    // 记下这次是用什么解开的：硬解失败要据此判断能不能回落。
+    _openedWithHardware =
+        _app.hardwareDecode && !_softFallbackDone;
     AppLog.d('Player', 'open $url');
     try {
       await _player.open(
@@ -1020,6 +1050,9 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
           _emit();
         }
       });
+      // 地址已经交给内核，此时后台去解析下一集的地址：用户点「下一集」
+      // 时就不用等那一次解析往返。失败无所谓，静默吞掉。
+      _prefetchNextEpisode();
       return true;
     } on Object catch (e) {
       AppLog.e('Player', 'open failed: $e');
@@ -1029,6 +1062,115 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
       _emit();
       return false;
     }
+  }
+
+  // ---------------------------------------------------------------- 硬解回落
+
+  /// 本次会话是否已经因为硬解失败关掉过硬解。
+  ///
+  /// 只回落一次：一条片子上连着两次硬解失败，再试软解也是同样的结果，
+  /// 那已经是编码 / 文件本身的问题，该走正常降级链或报错给用户。
+  bool _softFallbackDone = false;
+
+  /// 是否用硬解打开了当前媒体（重开后是 false）。
+  bool _openedWithHardware = true;
+
+  /// 硬解失败就自动关掉硬解重开一次。返回是否接手了这条错误。
+  ///
+  /// 触发条件刻意收得很紧，三条同时满足才动手：
+  ///  * 用户开着硬解（关着的没东西可回落）；
+  ///  * 错误文案命中 [K.hwdecodeFailureHints]（不是所有错误都是硬解的
+  ///    问题，网络超时绝不能触发，否则一次抖动就把人切到软解）；
+  ///  * 本次会话还没回落过。
+  ///
+  /// 回落是**会话级**的：不写 [SettingsStore.hardwareDecode]，下次开播
+  /// 仍按用户偏好来。用户被自动救过一次之后在设置里看到硬解还是开的，
+  /// 这符合预期 —— 这次是片源的问题，不代表用户的偏好错了。
+  bool _maybeFallbackToSoftware(String message) {
+    if (_disposed) return false;
+    if (!_app.hardwareDecode) return false;
+    if (_softFallbackDone) return false;
+    if (!_openedWithHardware) return false;
+    final String lower = message.toLowerCase();
+    if (!K.hwdecodeFailureHints.any(lower.contains)) return false;
+
+    _softFallbackDone = true;
+    _openedWithHardware = false;
+    AppLog.w('Player', 'hardware decode failed, retrying with software');
+    _setNotice('硬解失败，已切换软解重试');
+    _emit();
+
+    final PlayEpisode? episode = _task.episode;
+    final String? url = episode == null ? null : resolveRawUrl(episode.url);
+    if (url == null) {
+      // 连地址都解析不出来，交给降级链，这里不瞎折腾。
+      return false;
+    }
+    final Duration resumeAt = _position;
+    unawaited(() async {
+      _rebuildVideoController(hardware: false);
+      final bool opened = await _openUrl(url);
+      if (_disposed) return;
+      if (opened && resumeAt > K.resumeSeekThreshold) {
+        _resumeApplied = true;
+        await _player.seek(resumeAt);
+        return;
+      }
+      if (!opened) await _handleFailure(_error ?? '播放失败');
+    }());
+    return true;
+  }
+
+  /// 重建视频输出层，让新的硬解偏好生效。
+  ///
+  /// [VideoController.enableHardwareAcceleration] 只在构造时读一次，运行
+  /// 中改不了，只能整个换掉。[VideoController] 自己没有 dispose（它的
+  /// 生命周期跟着 [Player] 走，随 Player 释放），所以直接丢弃引用即可。
+  ///
+  /// 播放页必须每次 build 重新读 [PlayerController.videoController] 而不
+  /// 缓存引用，否则拿到的是旧的、已经不显示画面的那个。
+  void _rebuildVideoController({required bool hardware}) {
+    _videoController = VideoController(
+      _player,
+      configuration: VideoControllerConfiguration(
+        enableHardwareAcceleration: hardware,
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------- 预读下一集
+
+  /// 下一集的地址是否已经解析好了。null 表示还没试过或失败了。
+  String? _prefetchedNextUrl;
+
+  /// [._prefetchedNextUrl] 是为哪个 episode 算的，用来核对身份。
+  String? _prefetchedForUrl;
+
+  /// 后台解析下一集的播放地址。
+  ///
+  /// 切集时的等待主要由「解析接口」那一次 HTTP 往返构成：`_openCurrent`
+  /// → `resolveRawUrl` → 交给 mpv。在选集面板里点下一集，用户就要干等
+  /// 这一次往返；而解析接口往往是这台机器上最慢的一跳。这里在当前集
+  /// 开播成功后就地算好下一集的地址缓存起来，用户点「下一集」时直接
+  /// 命中缓存。
+  ///
+  /// 刻意做得非常保守：
+  ///  * 只预读**同一线路的下一集** —— 换线路 / 换源是低频操作，且解析
+  ///    结果依赖用户选择，提前算大概率白算；
+  ///  * 只预读一集，不预读整条线路 —— 那会瞬间打出去几十个请求，把
+  ///    资源站当成压测对象，也容易触发它的频率限制；
+  ///  * 失败静默：没有任何地方依赖它成功，这只是个乐观优化，失败了
+  ///    下一次切集照常走完整解析，用户毫无感知。
+  void _prefetchNextEpisode() {
+    final PlayEpisode? next = _task.nextEpisode;
+    _prefetchedNextUrl = null;
+    _prefetchedForUrl = null;
+    if (next == null) return;
+    final String? resolved = resolveRawUrl(next.url);
+    if (resolved == null || resolved.isEmpty) return;
+    _prefetchedNextUrl = resolved;
+    _prefetchedForUrl = next.url;
+    AppLog.d('Player', 'prefetched next episode url');
   }
 
   // ---------------------------------------------------------------- 降级

@@ -141,6 +141,19 @@ class SettingsStore {
     await _prefs?.setBool(K.prefHardwareDecode, v);
   }
 
+  /// 用 libass 渲染字幕（ASS 特效、字体、描边、定位才完整）。
+  ///
+  /// 关掉时字幕走 mpv 的默认渲染路径：SRT 这类纯文本字幕没问题，遇到
+  /// ASS 特效字幕（字体、描边、定位）会糙很多。
+  ///
+  /// 开着 libass 效果完整，代价是原生库体积增大。
+  bool get libassSubtitles =>
+      _prefs?.getBool(K.prefLibassSubtitles) ?? false;
+
+  Future<void> setLibassSubtitles(bool v) async {
+    await _prefs?.setBool(K.prefLibassSubtitles, v);
+  }
+
   bool get multiSourceSearch =>
       _prefs?.getBool(K.prefMultiSourceSearch) ?? false;
 
@@ -291,6 +304,7 @@ class SettingsStore {
         'keepScreenOn': keepScreenOn,
         'showControlsOnStart': showControlsOnStart,
         'hardwareDecode': hardwareDecode,
+        'libassSubtitles': libassSubtitles,
         'multiSourceSearch': multiSourceSearch,
         'exactSearch': exactSearch,
         'closeToTray': closeToTray,

@@ -74,6 +74,13 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  bool get libassSubtitles => _settings.libassSubtitles;
+
+  Future<void> setLibassSubtitles(bool v) async {
+    await _settings.setLibassSubtitles(v);
+    notifyListeners();
+  }
+
   bool get multiSourceSearch => _settings.multiSourceSearch;
 
   Future<void> setMultiSourceSearch(bool v) async {

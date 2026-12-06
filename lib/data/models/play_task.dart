@@ -47,6 +47,17 @@ class PlayTask {
       episodeIndex >= 0 && episodeIndex < (line?.episodes.length ?? 0) - 1;
   bool get hasPrev => episodeIndex > 0;
 
+  /// 同一线路的下一集。没有下一集时为 null。
+  ///
+  /// 只做「同线路 + 下一集」这一种：跨线路 / 跨源的下一集依赖用户在
+  /// 选集面板里的选择，提前算大概率白算，反而给资源站添一堆无谓请求。
+  PlayEpisode? get nextEpisode {
+    final PlayLine? l = line;
+    if (l == null) return null;
+    if (!hasNext) return null;
+    return l.episodes[episodeIndex + 1];
+  }
+
   /// 复制一份，允许换源 / 换影片（跨源降级时用）。
   PlayTask copyWith({
     VodSource? source,

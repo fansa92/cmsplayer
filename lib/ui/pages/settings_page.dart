@@ -206,6 +206,26 @@ class _SettingsPageState extends State<SettingsPage> {
             value: app.hardwareDecode,
             onChanged: (bool v) => app.setHardwareDecode(v),
           ),
+          // 硬解失败的自动回落提示。写成一行说明而不是开关：回落本身
+          // 总是开着，用户不该为「出错了要不要自动救」这种问题做选择。
+          const Padding(
+            padding: EdgeInsets.fromLTRB(72, 0, 24, 12),
+            child: Text(
+              '硬解失败时会自动改用软解重试一次，不影响上面的设置；'
+              '下次开播仍按你的选择来。',
+              style: TextStyle(fontSize: 12, height: 1.4),
+            ),
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.subtitles_outlined),
+            title: const Text('字幕高级渲染'),
+            subtitle: const Text(
+              '用 libass 渲染：ASS 特效字幕（字体、描边、定位）效果完整，'
+              '代价是体积增大',
+            ),
+            value: app.libassSubtitles,
+            onChanged: (bool v) => app.setLibassSubtitles(v),
+          ),
           if (PlatformInfo.isDesktop) ...<Widget>[
             const _SectionLabel('桌面'),
             SwitchListTile(

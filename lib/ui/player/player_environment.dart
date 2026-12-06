@@ -68,8 +68,14 @@ class PlayerEnvironment {
   ///
   /// 注意这些属性只在**创建**内核时生效，运行中改设置需要重建内核；
   /// 本项目目前只有「硬解开关」一项需要重建，其余都是开播前就定好的。
-  static PlayerConfiguration playerConfiguration() => PlayerConfiguration(
+  static PlayerConfiguration playerConfiguration({
+    bool libass = false,
+  }) =>
+      PlayerConfiguration(
         title: 'CMSPlayer',
+        // ASS 特效字幕（字体、描边、定位）需要 libass；默认关闭，纯文本
+        // 字幕走 mpv 默认路径即可，开着会增大原生库。
+        libass: libass,
         // 预读 / 回读缓存上限，见 [K.mpvBufferBytes]。
         bufferSize: K.mpvBufferBytes,
         // network-timeout 由 media_kit 固定设为 5 秒，这里只管缓存策略。
