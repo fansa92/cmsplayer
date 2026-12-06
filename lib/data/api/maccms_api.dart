@@ -1,8 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:http/http.dart' as http;
+import 'package:meta/meta.dart';
 
+import '../../core/constants.dart';
 import '../../core/errors.dart';
 import '../../core/logger.dart';
 import '../../core/utils/encoding.dart';
@@ -43,12 +46,56 @@ enum HotWindow {
 /// `ac` 的第三个取值 `videolist` 是老采集接口的全字段模式，按 ID 取详情
 /// 失败或没带播放地址时会自动重试，详见 [_fetchDetailByIds]。
 class MacCmsApi {
-  MacCmsApi(this.source, {http.Client? client}) : _client = client ?? _shared;
+  // ------------------------------------------------------------ 连接池
 
-  static final http.Client _shared = http.Client();
+  /// 每个源一个 client，键为源 id。
+  ///
+  /// 曾经是一个全局 `_shared` 给所有源共用，那会撞上 Dart `HttpClient` 的
+  /// `maxConnectionsPerHost`（默认 6）：跨源降级一次并发 5 个站，加上源
+  /// 测速、自动同步、解析预热，同一时刻轻松超过 6 个。超出的请求不会立刻
+  /// 失败，而是**排队**；排得久了在界面上就是「请求超时 / 请求失败」，而且
+  /// 是概率性的 —— 并发刚好压在 6 以下时一切正常，一超过就开始飘。
+  ///
+  /// 按源 id 分开后，每个源各自一条池子，互不挤占。源是长期不变的对象
+  /// （用户在设置里增删），这里的条目随源的生命周期走，不会无限增长。
+  static final Map<String, http.Client> _clients = <String, http.Client>{};
+
+  /// 每个源的连接上限。
+  ///
+  /// Dart `HttpClient.maxConnectionsPerHost` 默认 6，对「一个页面同时拉
+  /// 列表 + 详情 + 分类」这种用法偏小（翻页快一点就连上了）。放到 12 给足
+  /// 余量，又不至于像 unlimited 那样在源站抽风时把本地资源也拖垮。
+  static const int _maxConnectionsPerSource = 12;
+
+  /// 取出（或按需创建）某个源专用的 client。
+  static http.Client _clientFor(String sourceId) {
+    final http.Client? existing = _clients[sourceId];
+    if (existing != null) return existing;
+    final http.Client client = _PerSourceClient(
+      HttpClient()..maxConnectionsPerHost = _maxConnectionsPerSource,
+    );
+    _clients[sourceId] = client;
+    return client;
+  }
+
+  /// 释放所有池子。仅测试用：生产环境的池子跟着进程活。
+  @visibleForTesting
+  static void closeAllClients() {
+    for (final http.Client c in _clients.values) {
+      c.close();
+    }
+    _clients.clear();
+  }
+
+  MacCmsApi(this.source, {http.Client? client})
+      : _client = client ?? _clientFor(source.id),
+        _injected = client;
 
   final VodSource source;
   final http.Client _client;
+
+  /// 调用方注入的 client（测试用）；为 null 表示用的是按源池子里的那个。
+  final http.Client? _injected;
 
   // ------------------------------------------------------------ 兼容性记忆
 
@@ -97,12 +144,13 @@ class MacCmsApi {
     try {
       final http.Request request = http.Request('GET', uri);
       request.headers.addAll(source.headers);
+      // 超时统一走 [K]，不再写死：写死的两处（20s / 30s）曾经和
+      // K.connectTimeout / K.requestTimeout 各说各话，调其中一个完全
+      // 不起作用，看着像配置坏了。
       final http.StreamedResponse streamed =
-          await _client.send(request).timeout(const Duration(seconds: 20));
+          await _client.send(request).timeout(K.requestTimeout);
       final http.Response response =
-          await http.Response.fromStream(streamed).timeout(
-        const Duration(seconds: 30),
-      );
+          await http.Response.fromStream(streamed).timeout(K.requestTimeout);
 
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw VodException('HTTP ${response.statusCode}', url: uri.toString());
@@ -579,7 +627,53 @@ class MacCmsApi {
   }
 
   void dispose() {
-    // 共享的 [_shared] 不在这里关闭，仅关闭外部注入的实例。
-    if (!identical(_client, _shared)) _client.close();
+    // 只关闭外部注入的实例（测试里传进来的假 client）；自建的按源池子
+    // 要留着复用 —— 每次都新建等于每次重新建连，反而更慢。
+    if (_injected != null) _client.close();
   }
+}
+
+/// 把一个配置好的 [HttpClient] 适配成 [http.Client]。
+///
+/// `http` 包自带的 `IOClient` 没从 `http.dart` 导出（只在 src/ 里），引它
+/// 等于依赖内部路径，包一升级就可能断。这里自己包一层：把
+/// `HttpClient.send` 的 `IOStreamedResponse` 转成 `http` 的
+/// `StreamedResponse`，其余只管转发。
+class _PerSourceClient extends http.BaseClient {
+  _PerSourceClient(this._inner);
+
+  final HttpClient _inner;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final HttpClientRequest req = await _inner.openUrl(
+      request.method,
+      request.url,
+    );
+    request.headers.forEach((String k, String v) {
+      // content-length 由 close() 自己算；逐条 set 会触发
+      // 「重复设置 content-length」的断言。
+      if (k.toLowerCase() == 'content-length') return;
+      req.headers.set(k, v);
+    });
+    final HttpClientResponse r = await req.close();
+    // HttpHeaders 是大小写不敏感的多值映射，转成 http 包要的普通 Map。
+    // 同名多值（set-cookie 之类）在这里用逗号拼起来，与浏览器头语义一致；
+    // 资源站的 macCMS 响应不会出现多值头，分支只为完整性保留。
+    final Map<String, String> headers = <String, String>{};
+    r.headers.forEach((String k, List<String> vs) {
+      headers[k] = vs.join(', ');
+    });
+    return http.StreamedResponse(
+      r,
+      r.statusCode,
+      contentLength: r.contentLength,
+      reasonPhrase: r.reasonPhrase,
+      request: request,
+      headers: headers,
+    );
+  }
+
+  @override
+  void close() => _inner.close(force: true);
 }
