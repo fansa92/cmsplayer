@@ -145,6 +145,7 @@ class MacCmsApi {
   /// 发一次 GET，按字节解码后返回文本。错误统一包成 [VodException]。
   Future<String> _get(Uri uri) async {
     AppLog.d('MacCms', 'GET $uri');
+    final Stopwatch sw = Stopwatch()..start();
     try {
       final http.Request request = http.Request('GET', uri);
       request.headers.addAll(source.headers);
@@ -168,11 +169,28 @@ class MacCmsApi {
         preferredCharset: source.charset,
         contentType: response.headers['content-type'],
       );
-    } on VodException {
+    } on VodException catch (e) {
+      // 非 2xx 也是失败现场：HTTP 状态码对判断「站点抽风 / 鉴权失效 / 404」很关键。
+      sw.stop();
+      AppLog.net('MacCms', uri.toString(), sw.elapsed, 'HttpError', e.message);
       rethrow;
     } on TimeoutException {
+      // 超时是最高价值的一条：记下实际等了多久。K.requestTimeout 是 20s，
+      // 这里如果只看到 20000ms，说明是整体超时；如果看到更小（比如 3s），
+      // 说明 connectTimeout（10s）内连接就已经卡住了，两者排查方向不同。
+      sw.stop();
+      AppLog.net('MacCms', uri.toString(), sw.elapsed,
+          'TimeoutException');
       throw VodException('请求超时', url: uri.toString());
+    } on SocketException catch (e) {
+      sw.stop();
+      AppLog.net('MacCms', uri.toString(), sw.elapsed, 'SocketException',
+          e.message);
+      throw VodException('请求失败：$e', url: uri.toString(), cause: e);
     } on Object catch (e) {
+      sw.stop();
+      AppLog.net('MacCms', uri.toString(), sw.elapsed, e.runtimeType.toString(),
+          e.toString());
       throw VodException('请求失败：$e', url: uri.toString(), cause: e);
     }
   }
