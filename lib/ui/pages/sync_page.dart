@@ -27,6 +27,7 @@ class _SyncPageState extends State<SyncPage> {
   late final TextEditingController _host;
   late final TextEditingController _port;
   late final TextEditingController _device;
+  late final TextEditingController _pair;
 
   @override
   void initState() {
@@ -42,6 +43,7 @@ class _SyncPageState extends State<SyncPage> {
     _device = TextEditingController(
       text: s.deviceName.isEmpty ? s.defaultDeviceName : s.deviceName,
     );
+    _pair = TextEditingController(text: s.lanPairCodeInput);
   }
 
   @override
@@ -53,6 +55,7 @@ class _SyncPageState extends State<SyncPage> {
     _host.dispose();
     _port.dispose();
     _device.dispose();
+    _pair.dispose();
     super.dispose();
   }
 
@@ -69,6 +72,13 @@ class _SyncPageState extends State<SyncPage> {
         _host.text,
         int.tryParse(_port.text.trim()) ?? 0,
       );
+
+  /// 配对码不落盘：跟着主机走，每次开启都换新的。
+  ///
+  /// 存进 SharedPreferences 反而危险 —— 用户在某台机器上手输过一次，
+  /// 那个码会一直躺在配置文件里，而主机早就关机换码了。
+  Future<void> _savePair() =>
+      context.read<SyncStore>().saveLanPairCode(_pair.text);
 
   @override
   Widget build(BuildContext context) {
@@ -162,13 +172,23 @@ class _SyncPageState extends State<SyncPage> {
             keyboard: TextInputType.number,
             onSubmitted: (String v) => _saveLan(),
           ),
+          _field(
+            controller: _pair,
+            label: '配对码',
+            hint: '对方开启主机时显示的 6 位数字',
+            keyboard: TextInputType.number,
+            onSubmitted: (String v) => _savePair(),
+          ),
           if (sync.peers.isNotEmpty)
             _PeerList(
               sync: sync,
               onPick: (LanPeer p) {
-                sync.pickPeer(p);
+                // 配对码一起带过来：自动发现已经拿到了，
+                // 不让用户再手输一遍。
+                sync.pickPeerWithCode(p);
                 _host.text = p.ip;
                 _port.text = '${p.port}';
+                _pair.text = p.pairCode;
               },
             ),
           Padding(
@@ -213,7 +233,7 @@ class _SyncPageState extends State<SyncPage> {
             title: Text(sync.hostingRunning ? '关闭局域网主机' : '开启局域网主机'),
             subtitle: Text(
               sync.hostingRunning
-                  ? '其他设备可连接 ${sync.hostingAddress}'
+                  ? '其他设备连接 ${sync.hostingAddress}，配对码 ${sync.lanPairCode}'
                   : '开启后，别的设备可以主动连到本机拉取数据',
             ),
             onTap: sync.busy
@@ -365,7 +385,14 @@ class _PeerList extends StatelessWidget {
                 dense: true,
                 leading: const Icon(Icons.lan_outlined, size: 20),
                 title: Text(sync.peers[i].label),
-                subtitle: Text('${sync.peers[i].ip}:${sync.peers[i].port}'),
+                // 副标题带上配对码：用户能立刻看出"选它就用这个码"，
+                // 不用再猜那个空文本框该填什么。
+                subtitle: Text(
+                  sync.peers[i].pairCode.isEmpty
+                      ? '${sync.peers[i].ip}:${sync.peers[i].port}'
+                      : '${sync.peers[i].ip}:${sync.peers[i].port}'
+                          ' · 配对码 ${sync.peers[i].pairCode}',
+                ),
                 trailing: const Icon(Icons.chevron_right, size: 20),
                 onTap: () => onPick(sync.peers[i]),
               ),

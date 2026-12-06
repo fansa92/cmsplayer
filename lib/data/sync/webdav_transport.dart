@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 
 import '../../core/constants.dart';
 import '../../core/logger.dart';
+import 'sync_merge.dart';
 import 'sync_payload.dart';
 import 'sync_transport.dart';
 
@@ -27,6 +28,22 @@ class WebDavTransport implements SyncTransport {
   final String password;
   final String remotePath;
   final http.Client _client;
+
+  /// 上一次 [download] 拿到的 ETag（或 Last-Modified 兜底）。
+  ///
+  /// 推送时带上 `If-Match`：如果远端在我们拉取之后被别的设备改过，
+  /// 服务器会回 412，我们就知道「合并基于的旧版本」已经不值钱了 ——
+  /// 此刻盲目 PUT 会把对方刚写的记录盖掉。
+  ///
+  /// 不是所有 WebDAV 服务都发 ETag（坚果云发，某些自建 Nextcloud
+  /// 配置下不发），所以拿 Last-Modified 兜底；两头都没有就退化成
+  /// 无锁推送，行为和改造前完全一致。
+  String? _etag;
+
+  /// 412 之后的自动重试次数。只在同一次 [upload] 内重试，且最多一次 ——
+  /// 重试的逻辑是「重新拉、重新合、再推」，第二次再 412 就认输，
+  /// 把冲突交给用户手动处理，不无限循环。
+  int _conflictRetries = 0;
 
   @override
   String get label => 'WebDAV';
@@ -69,6 +86,7 @@ class WebDavTransport implements SyncTransport {
         await _send('GET', fileUri, throwOnHttpError: false);
     if (r.statusCode == 404) return null;
     _ensureOk(r);
+    _etag = r.headers['etag'] ?? r.headers['last-modified'];
     final String text = utf8.decode(r.bodyBytes, allowMalformed: true);
     final SyncPayload? payload = SyncPayload.decode(text);
     if (payload == null) {
@@ -80,10 +98,49 @@ class WebDavTransport implements SyncTransport {
   @override
   Future<SyncPayload?> upload(SyncPayload payload) async {
     await _ensureDirs();
-    final http.Response r = await _send('PUT', fileUri, body: payload.encode());
+
+    // 没有基线版本号（首次上传 / 服务端不给）时退化为普通 PUT。
+    final String? etag = _etag;
+    if (etag == null || _conflictRetries > 0) {
+      return _put(payload);
+    }
+
+    final http.Response r = await _send(
+      'PUT',
+      fileUri,
+      body: payload.encode(),
+      extraHeaders: <String, String>{'If-Match': etag},
+      throwOnHttpError: false,
+    );
+    // 412 = 前提失败：远端在我们拉取后被改过。
+    //
+    // 不抛给用户「同步失败」—— 这是可自愈的：重新拉、重新合、再推
+    // 一次。两台设备同时同步时赢的那方会拿到对方的改动，输的那方
+    // 走这条路，最终两端还是收敛到同一份数据。
+    if (r.statusCode == 412) {
+      _conflictRetries++;
+      AppLog.d('WebDav', 'If-Match 412，重新拉取合并后重试');
+      final SyncPayload? remote = await download();
+      if (remote != null) {
+        final SyncPayload merged = SyncMerger.merge(remote, payload);
+        _conflictRetries = 0; // 重试成功后归零
+        return _put(merged);
+      }
+      // 远端被删了：当全新上传处理，丢掉锁重新推。
+      _etag = null;
+      _conflictRetries = 0;
+      return _put(payload);
+    }
     _ensureOk(r);
+    // 推成功之后这个基线版本号就作废了：远端现在是我们刚发的那份，
+    // 任何后续推送都必须重新 download 拿新 ETag，否则会拿旧锁去比
+    // 当前内容，白白换来一个 412。不清的话表现为「第二次同步必然
+    // 撞锁、要多绕一轮网络请求」。
+    _etag = null;
     return null;
   }
+
+  /// 无锁推送。[upload] 的重试路径与
 
   /// 连通性测试。成功时无返回值，失败抛 [SyncException]。
   Future<void> test() async {
@@ -137,16 +194,33 @@ class WebDavTransport implements SyncTransport {
     }
   }
 
+  /// 无锁推送。[upload] 的重试路径与「服务端不给 ETag」都走这里。
+  Future<SyncPayload?> _put(SyncPayload payload) async {
+    final http.Response r = await _send(
+      'PUT',
+      fileUri,
+      body: payload.encode(),
+      throwOnHttpError: false,
+    );
+    _ensureOk(r);
+    // 推完之后 ETag 就过期了，清掉：下一次 [upload] 不该拿着旧锁。
+    // 同一轮同步里 [download] 已经跑过，所以这不会影响本次合并。
+    _etag = null;
+    return null;
+  }
+
   Future<http.Response> _send(
     String method,
     Uri uri, {
     String? body,
     String? depth,
+    Map<String, String> extraHeaders = const <String, String>{},
     bool throwOnHttpError = true,
   }) async {
     final http.Request request = http.Request(method, uri);
     request.headers.addAll(_headers);
     if (depth != null) request.headers['Depth'] = depth;
+    request.headers.addAll(extraHeaders);
     if (body != null) request.bodyBytes = utf8.encode(body);
 
     final http.StreamedResponse streamed;

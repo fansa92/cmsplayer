@@ -48,6 +48,14 @@ class SyncStore extends ChangeNotifier {
   /// 用户实际会等到的时长一致，只改定时器的触发快慢。
   Duration? overrideRetryDelay;
 
+  /// 局域网客户端工厂。默认构造真的 [LanClient]；测试注入一个用假
+  /// http.Client 的实例，用来验证配对码真的进了请求头。
+  ///
+  /// 与 [autoTransportFactory] 同样的理由：每一轮同步新开一个，
+  /// 复用会让 close() 之后的下一轮拿到已关闭的 client。
+  LanClient Function(String host, int port, String pairCode)?
+      lanClientFactory;
+
   /// 测试用：立刻跑一次「到点的重试」，并等它结束。
   ///
   /// 生产环境由 [_retryTimer] 在退避时长后自己触发；测试把
@@ -91,6 +99,13 @@ class SyncStore extends ChangeNotifier {
   String lanHost = '';
   int lanPort = K.defaultLanPort;
   String deviceName = '';
+
+  /// 本机作为局域网主机时的配对码。空表示主机没开 / 没在跑。
+  ///
+  /// 只在 [startHost] 期间有效，[stopHost] 清空 —— 配对码跟着主机
+  /// 生命周期走，界面只显示"当前这几个数字"，避免用户关掉主机后
+  /// 还照着旧码去连。
+  String lanPairCode = '';
   DateTime? lastSyncAt;
 
   bool busy = false;
@@ -461,8 +476,31 @@ class SyncStore extends ChangeNotifier {
       _emit();
       return;
     }
-    final LanClient client = LanClient(host: lanHost.trim(), port: lanPort);
-    await runWith(client);
+    // 配对码优先用发现应答里带回来的那份，找不到才让用户手填。
+    final String host = lanHost.trim();
+    final String code = _pairCodeForPeer(host, lanPort);
+    final LanClient Function(String, int, String) factory =
+        lanClientFactory ?? _defaultLanClient;
+    await runWith(factory(host, lanPort, code));
+  }
+
+  static LanClient _defaultLanClient(String host, int port, String code) =>
+      LanClient(host: host, port: port, pairCode: code);
+
+  /// 查一个对端(host, port)对应的配对码。
+  String _pairCodeForPeer(String host, int port) {
+    for (final LanPeer p in peers) {
+      if (p.ip == host && p.port == port) return p.pairCode;
+    }
+    return lanPairCodeInput;
+  }
+
+  /// 用户手填的配对码（主机不响应发现、或发现没带上码时用）。
+  String lanPairCodeInput = '';
+
+  Future<void> saveLanPairCode(String code) async {
+    lanPairCodeInput = code.trim();
+    _emit();
   }
 
   /// 用给定通道跑一次同步（测试注入点）。
@@ -572,11 +610,15 @@ class SyncStore extends ChangeNotifier {
 
   Future<void> startHost() async {
     if (hosting) return;
+    // 每次开启主机都换一个新码：上次同步过的设备要重连一次，
+    // 但这比"永远同一个码"安全 —— 后者的话码一旦泄露就永久有效。
+    final String code = LanHost.generatePairCode();
     final LanHost host = LanHost(
       provider: SyncService.readLocal,
       applier: _applyRemote,
       port: lanPort,
       deviceName: deviceName.isEmpty ? defaultDeviceName : deviceName,
+      pairCode: code,
     );
     try {
       busy = true;
@@ -585,8 +627,10 @@ class SyncStore extends ChangeNotifier {
       await host.start();
       _host = host;
       hosting = true;
-      lastMessage = '已开启，其他设备连接 ${host.address}';
+      lanPairCode = code;
+      lastMessage = '已开启，其他设备连接 ${host.address}，配对码 $code';
     } on Object catch (e) {
+      lanPairCode = '';
       lastError = _reason(e);
       await host.stop();
     } finally {
@@ -599,6 +643,7 @@ class SyncStore extends ChangeNotifier {
     final LanHost? host = _host;
     _host = null;
     hosting = false;
+    lanPairCode = ''; // 码跟着主机一起失效
     await host?.stop();
     _emit();
   }
@@ -635,6 +680,17 @@ class SyncStore extends ChangeNotifier {
   void pickPeer(LanPeer peer) {
     lanHost = peer.ip;
     lanPort = peer.port;
+    _emit();
+  }
+
+  /// 选中一个对端，同时把它的配对码带进输入框。
+  ///
+  /// 界面上用户看到的是"配对码 123456"而不是又一个空文本框：
+  /// 自动发现已经拿到了码，不要让用户以为还得自己输一遍。
+  void pickPeerWithCode(LanPeer peer) {
+    lanHost = peer.ip;
+    lanPort = peer.port;
+    lanPairCodeInput = peer.pairCode;
     _emit();
   }
 

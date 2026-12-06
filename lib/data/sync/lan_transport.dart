@@ -10,21 +10,34 @@ import 'sync_payload.dart';
 import 'sync_transport.dart';
 
 /// 局域网发现协议的魔数。带上版本号，将来改了报文格式也不会和旧版互相误认。
-const String _kMagic = 'CMSPLAYER_SYNC_V1';
+const String _kMagic = 'CMSPLAYER_SYNC_V2';
 
-/// 发现应答格式：`魔数|IP|端口|设备名`。
+/// 发现应答格式：`魔数|IP|端口|设备名|配对码`。
+///
+/// 配对码跟着发现应答一起下发，是"同网段即可信"这一假设下的便利设计：
+/// 能收到这个广播的设备和主机在同一个二层网络里，本来就是"已经
+/// 连上你家 Wi-Fi 的人"。它的作用是挡住公网扫描器和误连的陌生
+/// CMSPlayer 实例，不是抵御同网段的攻击者 —— 后者拿不到也防不住。
+/// 主机界面会同时提供"手动输入配对码"的入口，不依赖自动发现。
 class LanPeer {
   const LanPeer({
     required this.ip,
     required this.port,
     this.name = '',
+    this.pairCode = '',
   });
 
   final String ip;
   final int port;
   final String name;
 
+  /// 主机下发的配对码。空表示主机没开认证。
+  final String pairCode;
+
   String get label => name.isEmpty ? '$ip:$port' : '$name（$ip:$port）';
+
+  /// 同网段的自动配对：客户端拿到就用，不必用户手输。
+  bool get needsManualPair => pairCode.isEmpty;
 
   @override
   bool operator ==(Object other) =>
@@ -66,6 +79,7 @@ class LanHost {
     required this.applier,
     this.port = K.defaultLanPort,
     this.deviceName = '',
+    this.pairCode = '',
     this.enableDiscovery = true,
   });
 
@@ -82,6 +96,16 @@ class LanHost {
 
   /// 设备名，仅用于局域网发现时给对端一个可读的名字，可随时改。
   String deviceName;
+
+  /// 配对码。为空表示不启用认证（兼容旧版客户端，也方便测试）。
+  ///
+  /// 主机端在启动时生成一个 6 位数字码，显示在界面上；客户端连接时
+  /// 必须带上同一个码，否则 401。用途是挡掉同网段里
+  /// 没装 CMSPlayer 的人（扫描器、跑着旧版的对端）直接来拉数据 ——
+  /// 播放记录和收藏不算敏感，但没理由白送。
+  ///
+  /// 构造时确定，运行期不变：用户想换码就重启一次主机。
+  final String pairCode;
 
   HttpServer? _server;
   RawDatagramSocket? _discovery;
@@ -129,7 +153,10 @@ class LanHost {
         if (d == null) return;
         final String text = utf8.decode(d.data, allowMalformed: true).trim();
         if (text != _kMagic) return;
-        final String reply = '$_kMagic|$_ip|$boundPort|$deviceName';
+        // V2 应答：末段是配对码，空串表示没开认证。
+        // 老客户端只解析前四段，多出来的这一段会被忽略。
+        final String reply =
+            '$_kMagic|$_ip|$boundPort|$deviceName|$pairCode';
         try {
           sock.send(utf8.encode(reply), d.address, d.port);
         } on Object catch (e) {
@@ -141,37 +168,99 @@ class LanHost {
     }
   }
 
+  /// 请求头里带配对码的名字。
+  static const String _pairHeader = 'X-CmsPlayer-Pair';
+
+  /// 生成一个 6 位配对码。
+  ///
+  /// 用 [DateTime] 的毫秒做种子而不是 Random.secure()：配对码只在
+  /// 同网段内用一次，防的是自动化扫描，不是定向攻击；真要被盯上，
+  /// 6 位数字码本来也拦不住。可预测的种子换来的是零依赖、五端一致。
+  static String generatePairCode() {
+    final int seed = DateTime.now().millisecondsSinceEpoch;
+    final int code = seed % 1000000;
+    return code.toString().padLeft(6, '0');
+  }
+
+  bool _authorized(HttpRequest req) {
+    if (pairCode.isEmpty) return true; // 没开认证
+    final String got = req.headers.value(_pairHeader) ?? '';
+    return got == pairCode;
+  }
+
+  Future<void> _reject(HttpRequest req, int status, String why) async {
+    req.response.statusCode = status;
+    req.response.write(why);
+    await req.response.close();
+  }
+
   Future<void> _handle(HttpRequest req) async {
     try {
       if (req.method == 'GET' && req.uri.path == '/') {
         // 浏览器里打开能直接看到这行字，方便确认地址和端口填对了没有。
-        req.response.headers.contentType = ContentType.text;
-        req.response.write('CMSPlayer 同步服务\n本机地址：$address\n');
-      } else if (req.method == 'GET' && req.uri.path == '/sync') {
+        // 这一条不校验配对码：用户排查"地址填对了吗"时本来就要能打开。
+        await _reply(
+          req,
+          200,
+          ContentType.text,
+          'CMSPlayer 同步服务\n本机地址：$address\n',
+        );
+        return;
+      }
+      if (req.uri.path != '/sync') {
+        await _reject(req, HttpStatus.notFound, 'Not Found');
+        return;
+      }
+      if (!_authorized(req)) {
+        // 401 而不是 403：语义上就是"没带 credential"，客户端看到 401
+        // 应该提示用户去主机上确认配对码，而不是当成网络错误重试。
+        await _reject(req, HttpStatus.unauthorized, '配对码不对');
+        return;
+      }
+      if (req.method == 'GET') {
         final SyncPayload payload = await provider();
-        req.response.headers.contentType = ContentType.json;
-        req.response.write(payload.encode());
-      } else if (req.method == 'POST' && req.uri.path == '/sync') {
+        await _reply(req, 200, ContentType.json, payload.encode());
+        return;
+      }
+      if (req.method == 'POST') {
         final String body = await utf8.decoder.bind(req).join();
         final SyncPayload? incoming = SyncPayload.decode(body);
         if (incoming == null) {
-          req.response.statusCode = HttpStatus.badRequest;
-          req.response.write('无法解析同步数据');
-        } else {
-          final SyncPayload merged = await applier(incoming);
-          req.response.headers.contentType = ContentType.json;
-          req.response.write(merged.encode());
+          await _reject(req, HttpStatus.badRequest, '无法解析同步数据');
+          return;
         }
-      } else {
-        req.response.statusCode = HttpStatus.notFound;
+        final SyncPayload merged = await applier(incoming);
+        await _reply(req, 200, ContentType.json, merged.encode());
+        return;
       }
+      await _reject(req, HttpStatus.methodNotAllowed, 'Method Not Allowed');
     } on Object catch (e, s) {
       AppLog.e('Lan', 'handle ${req.method} ${req.uri.path} failed: $e', s);
-      req.response.statusCode = HttpStatus.internalServerError;
-      req.response.write('$e');
-    } finally {
-      await req.response.close();
+      try {
+        req.response.statusCode = HttpStatus.internalServerError;
+        req.response.write('$e');
+        await req.response.close();
+      } on Object {
+        // 响应可能已经关掉了（例如客户端提前断开），再关一次会抛。
+      }
     }
+  }
+
+  /// 统一的"写正文 + 关响应"出口。
+  ///
+  /// 每条成功路径都必须经过这里：HttpServer 的响应不 close 就不会
+  /// flush，客户端会一直等到超时 —— 曾经把 '/' 的提示走单独分支，
+  /// 忘了 close，结果浏览器打开主机地址直接挂死。
+  Future<void> _reply(
+    HttpRequest req,
+    int status,
+    ContentType contentType,
+    String body,
+  ) async {
+    req.response.statusCode = status;
+    req.response.headers.contentType = contentType;
+    req.response.write(body);
+    await req.response.close();
   }
 
   Future<void> stop() async {
@@ -190,11 +279,15 @@ class LanClient implements SyncTransport {
   LanClient({
     required this.host,
     this.port = K.defaultLanPort,
+    this.pairCode = '',
     http.Client? client,
   }) : _client = client ?? http.Client();
 
   final String host;
   final int port;
+
+  /// 配对码。空表示主机没开认证（或用户没填），请求时就不带这个头。
+  final String pairCode;
   final http.Client _client;
 
   @override
@@ -202,12 +295,22 @@ class LanClient implements SyncTransport {
 
   Uri get _uri => Uri.parse('http://$host:$port/sync');
 
+  Map<String, String> get _headers => <String, String>{
+        'User-Agent': K.defaultUserAgent,
+        if (pairCode.isNotEmpty) 'X-CmsPlayer-Pair': pairCode,
+      };
+
+  /// HTTP 401 在局域网同步里只有一种含义：配对码不对。
+  /// 转成中文提示，用户才知道该去主机上核对那 6 位数字。
+  String _statusText(http.Response r) =>
+      r.statusCode == 401 ? '配对码不对（HTTP 401）' : '对端返回 HTTP ${r.statusCode}';
+
   @override
   Future<SyncPayload?> download() async {
     final http.Response r = await _get();
     if (r.statusCode == 404) return null;
     if (r.statusCode != 200) {
-      throw SyncException('对端返回 HTTP ${r.statusCode}');
+      throw SyncException(_statusText(r));
     }
     final SyncPayload? payload = SyncPayload.decode(r.body);
     if (payload == null) throw const SyncException('对端返回的数据无法解析');
@@ -222,8 +325,8 @@ class LanClient implements SyncTransport {
           .post(
             _uri,
             headers: <String, String>{
+              ..._headers,
               'Content-Type': 'application/json; charset=utf-8',
-              'User-Agent': K.defaultUserAgent,
             },
             body: payload.encode(),
           )
@@ -232,7 +335,7 @@ class LanClient implements SyncTransport {
       throw SyncException('连不上对方：$e', cause: e);
     }
     if (r.statusCode != 200) {
-      throw SyncException('对端返回 HTTP ${r.statusCode}');
+      throw SyncException(_statusText(r));
     }
     // 主机会把合并后的结果回传，我们再合一次才拿得到对方在我拉取之后的改动。
     return SyncPayload.decode(r.body);
@@ -240,9 +343,9 @@ class LanClient implements SyncTransport {
 
   Future<http.Response> _get() async {
     try {
-      return await _client.get(_uri, headers: <String, String>{
-        'User-Agent': K.defaultUserAgent,
-      }).timeout(K.syncTimeout);
+      return await _client
+          .get(_uri, headers: _headers)
+          .timeout(K.syncTimeout);
     } on Object catch (e) {
       throw SyncException('连不上对方：$e', cause: e);
     }
@@ -272,11 +375,14 @@ class LanClient implements SyncTransport {
         if (d == null) return;
         final List<String> parts =
             utf8.decode(d.data, allowMalformed: true).trim().split('|');
+        // 前三段是必需的；后两段（设备名、配对码）兼容缺失。
+        // 这样 V1 主机（无配对码段）仍能被发现，只是客户端拿不到码。
         if (parts.length < 3 || parts[0] != _kMagic) return;
         final LanPeer peer = LanPeer(
           ip: parts[1],
           port: int.tryParse(parts[2]) ?? K.defaultLanPort,
           name: parts.length > 3 ? parts[3] : '',
+          pairCode: parts.length > 4 ? parts[4] : '',
         );
         if (!found.contains(peer)) {
           found.add(peer);
