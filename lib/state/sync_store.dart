@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
@@ -7,6 +8,7 @@ import '../../core/logger.dart';
 import '../../core/storage/settings_store.dart';
 import '../../core/utils/responsive.dart';
 import '../../data/sync/lan_transport.dart';
+import '../../data/sync/sync_backup_store.dart';
 import '../../data/sync/sync_merge.dart';
 import '../../data/sync/sync_payload.dart';
 import '../../data/sync/sync_service.dart';
@@ -32,6 +34,55 @@ class SyncStore extends ChangeNotifier {
   final HistoryStore _history;
   final FavoritesStore _favorites;
   final SourceStore _sources;
+
+  /// 自动同步用的通道工厂。默认构造真的 WebDAV；测试注入一个假通道，
+  /// 用来确定性地观察「启动即刻同步」「失败退避」的行为。
+  ///
+  /// 之所以是工厂而不是常量：每一轮同步都要新开连接，复用同一个
+  /// 实例会让 close() 之后的下一轮拿到已关闭的 client。
+  SyncTransport Function()? autoTransportFactory;
+
+  /// 测试用：把重试的等待时长整体缩短，让退避逻辑能同步跑完。
+  /// 生产环境始终是 null，走真实秒数。倒计时显示的仍是逻辑档位
+  /// （30/120/600 秒），不受这个缩放影响 —— 界面上的数字必须和
+  /// 用户实际会等到的时长一致，只改定时器的触发快慢。
+  Duration? overrideRetryDelay;
+
+  /// 测试用：立刻跑一次「到点的重试」，并等它结束。
+  ///
+  /// 生产环境由 [_retryTimer] 在退避时长后自己触发；测试把
+  /// [overrideRetryDelay] 设为 0 之后调这个方法，即可同步观察
+  /// 重试的档位变化，不必在用例里真的等几十秒。
+  Future<void> driveRetryForTest() async {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    await _autoRun();
+  }
+
+  /// 测试用：等当前这一轮「fire-and-forget」的自动同步真正跑完。
+  ///
+  /// [startAutoSync] 里为了不阻塞调用方，立即同步是 unawaited 的；
+  /// 测试要断言它跑没跑、跑了几次，就得有个确定性的等待点。
+  /// 没有在跑的任务时立即返回。
+  Future<void> awaitAutoSyncForTest() async {
+    final Future<void>? pending = _pendingAutoRun;
+    if (pending == null) return;
+    await pending;
+  }
+
+  /// 由 [startAutoSyncCore] / [driveRetryForTest] 记录当前这轮自动同步，
+  /// 供 [awaitAutoSyncForTest] 等待。生产环境没人调它，无副作用。
+  Future<void>? _pendingAutoRun;
+
+  void _trackAutoRun() {
+    final Future<void> run = _autoRun();
+    _pendingAutoRun = run;
+    // 结束后清空，避免 [awaitAutoSyncForTest] 等到一个早已完成的旧 future
+    /// 而错过新一轮。
+    unawaited(run.then((_) {
+      if (_pendingAutoRun == run) _pendingAutoRun = null;
+    }));
+  }
 
   String webdavUrl = '';
   String webdavUser = '';
@@ -63,6 +114,36 @@ class SyncStore extends ChangeNotifier {
   /// 当前自动同步间隔（分钟），0 表示没开。
   int get autoSyncIntervalMinutes => _autoMinutes;
 
+  /// 重试用的定时器。和 [_autoTimer] 分开，避免互相取消。
+  Timer? _retryTimer;
+
+  /// 已经连续失败几轮了。成功后归零，用来挑退避档位。
+  int _retryCount = 0;
+
+  /// 退避档位（秒）。递增到顶就停在那儿，不会无限拉长。
+  static const List<int> _retryBackoff = <int>[30, 120, 600];
+
+  /// 界面显示：下一次重试还要等多少秒（0 表示没安排重试）。
+  int get retryInSeconds =>
+      _retryTimer == null ? 0 : _retrySecondsLeft();
+
+  DateTime _retryAt = DateTime.now();
+
+  int _retrySecondsLeft() {
+    final Duration d = _retryAt.difference(DateTime.now());
+    return d.isNegative ? 0 : d.inSeconds;
+  }
+
+  /// 距离上次同步多久了（毫秒）。0 表示从没同步过。
+  int get sinceLastSyncMs => lastSyncAt == null
+      ? 0
+      : DateTime.now().difference(lastSyncAt!).inMilliseconds;
+
+  /// 距上次同步是否已超过给定间隔的三分之一。
+  /// 用来判断启动时要不要立刻补一次。
+  bool isStaleFor(Duration interval) =>
+      lastSyncAt != null && sinceLastSyncMs > interval.inMilliseconds ~/ 3;
+
   /// 启动自动同步。
   ///
   /// 先校验前提：WebDAV 地址非空。没有地址时直接返回 false，不挂定时器。
@@ -70,6 +151,29 @@ class SyncStore extends ChangeNotifier {
   ///
   /// [intervalMinutes] 为 0 或负数表示关闭。
   Future<bool> startAutoSync({required int intervalMinutes}) async {
+    return startAutoSyncCore(
+      intervalMinutes: intervalMinutes,
+      immediate: true,
+    );
+  }
+
+  /// 应用启动时恢复自动同步。
+  ///
+  /// 和 [startAutoSync] 的区别只在「要不要立刻跑」：启动恢复是用户
+  /// 没在上次退出前留意的静默流程，只有本地数据已经过期（超过间隔的
+  /// 三分之一）才值得立刻补一次，否则白开一次网络请求。
+  /// 而用户主动开开关时必须马上给反馈，所以 [startAutoSync] 恒为 true。
+  Future<bool> resumeAutoSync({required int intervalMinutes}) async {
+    return startAutoSyncCore(
+      intervalMinutes: intervalMinutes,
+      immediate: lastSyncAt == null || isStaleFor(Duration(minutes: intervalMinutes)),
+    );
+  }
+
+  Future<bool> startAutoSyncCore({
+    required int intervalMinutes,
+    required bool immediate,
+  }) async {
     final int minutes = intervalMinutes > 0 ? intervalMinutes : 0;
     if (minutes <= 0) {
       stopAutoSync();
@@ -80,36 +184,110 @@ class SyncStore extends ChangeNotifier {
       stopAutoSync();
       return false;
     }
-    // 间隔没变且已经在跑，不重建。
-    if (_autoTimer != null && _autoMinutes == minutes) return true;
+    // 间隔没变且已经在跑，且不需要立刻补 → 什么都不做。
+    final bool alreadyRunning =
+        _autoTimer != null && _autoMinutes == minutes;
+    if (alreadyRunning && !immediate) return true;
     stopAutoSync();
     _autoMinutes = minutes;
     _autoTimer = Timer.periodic(
       Duration(minutes: minutes),
-      (_) => unawaited(_autoRun()),
+      (_) => _trackAutoRun(),
     );
     // 开启时立刻跑一次，不等第一个周期（否则用户开了要等 N 分钟才生效）。
-    unawaited(_autoRun());
+    if (immediate) _trackAutoRun();
     return true;
   }
 
   /// 停掉自动同步（不改 [webdavUrl] 配置）。
+  ///
+  /// 重试计时器也一并停掉：用户关了自动同步，就不该再有一个
+  ///「30 秒后自动同步」在后面跑。失败档位同样归零，下次开启从
+  /// 最短等待开始，而不是继承半年前那次失败留下的 600 秒。
   void stopAutoSync() {
     _autoTimer?.cancel();
     _autoTimer = null;
     _autoMinutes = 0;
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _retryCount = 0;
     _emit();
   }
 
   /// 自动同步的一轮：跑 WebDAV 同步，失败静默记日志，不打扰用户。
   ///
-  /// 用 [_busy] 互斥避免「定时器到点时手动同步还在跑」造成双开。
+  /// 用 [busy] 互斥避免「定时器到点时手动同步还在跑」造成双开。
+  /// 失败时按退避档位安排一次补试，不让用户干等
+  /// 下一个周期（最长可能是 4 小时）。
   Future<void> _autoRun() async {
     if (_disposed || busy || hosting) return;
+    final bool ok = await _runAutoAttempt();
+    if (ok) {
+      _resetRetry();
+      return;
+    }
+    _scheduleRetry();
+  }
+
+  /// 跑一次自动同步，返回是否成功。同步前先在本机留一份全量快照。
+  Future<bool> _runAutoAttempt() async {
     try {
-      await syncWebDav();
+      await _snapshotLocal();
+      final SyncTransport Function()? factory = autoTransportFactory;
+      if (factory != null) {
+        // 测试注入的假通道：直接走 runWith，不必开真连接。
+        await runWith(factory());
+      } else {
+        await syncWebDav();
+      }
+      return lastError == null;
     } on Object catch (e) {
       AppLog.w('SyncStore', 'auto sync failed: $e');
+      return false;
+    }
+  }
+
+  /// 同步前把当前本地数据写一份快照。失败只记日志，不挡同步。
+  Future<void> _snapshotLocal() async {
+    try {
+      await SyncBackupStore.instance.snapshot(await SyncService.readLocal());
+    } on Object catch (e) {
+      AppLog.w('SyncStore', 'snapshot before sync failed: $e');
+    }
+  }
+
+  /// 按失败次数挑一个退避档位，安排下一次自动同步。
+  void _scheduleRetry() {
+    if (_disposed || _autoTimer == null) return;
+    _retryTimer?.cancel();
+    if (_retryCount < _retryBackoff.length) {
+      _retryCount++;
+    }
+    final int idx = _retryCount.clamp(1, _retryBackoff.length) - 1;
+    final int secs = _retryBackoff[idx];
+    // 界面倒计时按逻辑档位走，测试里缩放只影响定时器真正触发的时间。
+    _retryAt = DateTime.now().add(Duration(seconds: secs));
+    final Duration delay = overrideRetryDelay ?? Duration(seconds: secs);
+    _retryTimer = Timer(delay, () {
+      _retryTimer = null;
+      _trackAutoRun();
+    });
+    _emit();
+  }
+
+  /// 连续成功三次后重置退避档位，下次失败还从最短的等待开始。
+  void _resetRetry() {
+    if (_retryCount == 0) {
+      _retryTimer?.cancel();
+      _retryTimer = null;
+      return;
+    }
+    _retryCount--;
+    if (_retryCount <= 0) {
+      _retryCount = 0;
+      _retryTimer?.cancel();
+      _retryTimer = null;
+      _emit();
     }
   }
 
@@ -189,6 +367,55 @@ class SyncStore extends ChangeNotifier {
 
   // ---------------------------------------------------------------- 执行
 
+  /// 同步前在本机留一份快照（成功返回文件路径，失败返回 null）。
+  ///
+  /// 自动同步走 [_snapshotLocal]；手动同步也从这里走一份，
+  /// 区别只是手动同步失败会抛给用户看，不静默。
+  Future<String?> snapshotBeforeSync() async {
+    final SyncPayload local = await SyncService.readLocal();
+    return SyncBackupStore.instance.snapshot(local);
+  }
+
+  /// 从指定快照恢复，返回是否成功（成功时各 Store 会重新读盘）。
+  Future<bool> restoreBackup(SyncBackupInfo info) async {
+    return _restoreBackupFile(info.file);
+  }
+
+  /// 从最近一次快照恢复（不指定文件时用）。
+  Future<bool> restoreLatestBackup() async {
+    final List<File> files = await SyncBackupStore.instance.list();
+    if (files.isEmpty) {
+      lastError = '没有可恢复的快照';
+      _emit();
+      return false;
+    }
+    return _restoreBackupFile(files.first);
+  }
+
+  Future<bool> _restoreBackupFile(File file) async {
+    final SyncPayload? payload =
+        await SyncBackupStore.instance.restore(file);
+    if (payload == null) {
+      lastError = '快照读取失败';
+      _emit();
+      return false;
+    }
+    await SyncService.writeLocal(payload);
+    await _reload();
+    lastError = null;
+    lastMessage = '已恢复到 ${file.path} 前的状态';
+    _emit();
+    return true;
+  }
+
+  /// 最近几次快照的信息，界面列出可恢复的时间点。
+  Future<List<SyncBackupInfo>> listBackups() async {
+    final List<File> files = await SyncBackupStore.instance.list();
+    return <SyncBackupInfo>[
+      for (final File f in files) SyncBackupInfo(path: f.path, file: f)
+    ];
+  }
+
   WebDavTransport webDavTransport() => WebDavTransport(
         baseUrl: webdavUrl,
         username: webdavUser,
@@ -238,6 +465,9 @@ class SyncStore extends ChangeNotifier {
     lastMessage = null;
     _emit();
     try {
+      // 手动同步同样先留一份快照：用户点了「同步」却发现收藏没了，
+      // 多数是因为远端那份本身就是旧的，合并逻辑只是照实办事。
+      await _snapshotLocal();
       final SyncOutcome outcome = await SyncService.run(transport);
       await _reload();
       final int at = DateTime.now().millisecondsSinceEpoch;
@@ -355,6 +585,34 @@ class SyncStore extends ChangeNotifier {
     _host?.stop();
     _autoTimer?.cancel();
     _autoTimer = null;
+    _retryTimer?.cancel();
+    _retryTimer = null;
     super.dispose();
+  }
+}
+
+/// 一份快照的可读信息。时间戳从文件名里解出来，不必真的读文件。
+class SyncBackupInfo {
+  const SyncBackupInfo({required this.path, required this.file});
+
+  final String path;
+  final File file;
+
+  /// 快照时刻；文件名解析失败时返回 0，调用方据此回落到文件路径。
+  DateTime get at {
+    final String stem = path.split('/').last.replaceFirst('.json', '');
+    final String raw = stem.startsWith('sync_') ? stem.substring(5) : stem;
+    final int? ms = int.tryParse(raw, radix: 36);
+    return ms != null
+        ? DateTime.fromMillisecondsSinceEpoch(ms)
+        : DateTime.fromMillisecondsSinceEpoch(0);
+  }
+
+  String get label {
+    final DateTime t = at;
+    if (t.millisecondsSinceEpoch == 0) return path;
+    String pad(int n) => n.toString().padLeft(2, '0');
+    return '${t.year}-${pad(t.month)}-${pad(t.day)} '
+        '${pad(t.hour)}:${pad(t.minute)}';
   }
 }

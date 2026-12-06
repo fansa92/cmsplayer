@@ -94,12 +94,16 @@ class _CmsPlayerAppState extends State<CmsPlayerApp> {
     unawaited(_resumeAutoSync());
   }
 
-  /// 按上次保存的开关与间隔恢复自动同步。地址为空时 [startAutoSync] 自己会拒绝。
+  /// 按上次保存的开关与间隔恢复自动同步。地址为空时 [SyncStore] 自己会拒绝。
+  ///
+  /// 走 [SyncStore.resumeAutoSync] 而不是 startAutoSync：启动流程是用户
+  /// 没留意的静默流程，只有本地数据已经过期（超过间隔三分之一）才值得
+  /// 立刻补一次，否则只挂定时器等下一个周期。用户主动开开关时才立即同步。
   Future<void> _resumeAutoSync() async {
     final AppState app = _appState;
     final int minutes = app.autoSyncIntervalMinutes;
     if (!app.autoSyncEnabled || minutes <= 0) return;
-    await _syncStore.startAutoSync(intervalMinutes: minutes);
+    await _syncStore.resumeAutoSync(intervalMinutes: minutes);
   }
 
   @override

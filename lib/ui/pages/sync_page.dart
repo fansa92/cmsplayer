@@ -229,6 +229,7 @@ class _SyncPageState extends State<SyncPage> {
             '本机的 WebDAV 密码以明文存在本机，请只在信任的设备上使用。',
           ),
           _AutoSyncCard(),
+          const _BackupCard(),
         ],
       ),
     );
@@ -467,6 +468,134 @@ class _AutoSyncCard extends StatelessWidget {
                     color: theme.colorScheme.onSurfaceVariant,
                   ),
                 ),
+              ),
+            if (enabled && sync.retryInSeconds > 0)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Row(
+                  children: <Widget>[
+                    Icon(Icons.schedule,
+                        size: 14, color: theme.colorScheme.error),
+                    const SizedBox(width: 6),
+                    Text(
+                      '上次同步失败，${sync.retryInSeconds} 秒后重试',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.error,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 同步快照卡片：列出最近的本地快照，提供一键恢复。
+///
+/// 只在真的同步过（有快照文件）时才出现，避免给从没同步过的用户
+/// 看一个空面板。恢复是不可逆操作，弹确认框。
+class _BackupCard extends StatefulWidget {
+  const _BackupCard();
+
+  @override
+  State<_BackupCard> createState() => _BackupCardState();
+}
+
+class _BackupCardState extends State<_BackupCard> {
+  List<SyncBackupInfo>? _items;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final List<SyncBackupInfo> items =
+        await context.read<SyncStore>().listBackups();
+    if (!mounted) return;
+    setState(() => _items = items);
+  }
+
+  Future<void> _restore(SyncBackupInfo info) async {
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        title: const Text('恢复快照'),
+        content: Text(
+          '将用 ${info.label} 的本地数据覆盖当前记录、收藏和源列表。\n'
+          '此操作不可撤销，确定继续？',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('恢复'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final SyncStore sync = context.read<SyncStore>();
+    final bool ok2 = await sync.restoreBackup(info);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(ok2 ? '已恢复' : (sync.lastError ?? '恢复失败'))),
+    );
+    if (ok2) await _load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final List<SyncBackupInfo>? items = _items;
+    if (items == null || items.isEmpty) return const SizedBox.shrink();
+    final ThemeData theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      child: Container(
+        decoration: BoxDecoration(
+          border: Border.all(color: theme.colorScheme.outlineVariant),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Icon(Icons.history, size: 18, color: theme.colorScheme.primary),
+                const SizedBox(width: 8),
+                Text(
+                  '同步前快照',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '每次同步前自动把本机数据存一份，最多留 5 份。'
+              '合并出错或远端被覆盖时，可以从中恢复。',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 8),
+            for (final SyncBackupInfo info in items)
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.restore, size: 20),
+                title: Text(info.label),
+                trailing: const Icon(Icons.chevron_right, size: 20),
+                onTap: () => _restore(info),
               ),
           ],
         ),
