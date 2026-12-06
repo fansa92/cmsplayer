@@ -47,7 +47,9 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
         _sources = sources,
         _queue = queue ?? QueueStore(),
         _task = task {
-    _player = environment.createPlayer();
+    _player = environment.createPlayer(
+      PlayerEnvironment.playerConfiguration(),
+    );
     // 先看上次用的倍速与画面比例：用户调过一次就该沿用，
     // 「默认倍速」只是没记过时的起点。
     _rate = app.lastRate > 0 ? app.lastRate : app.defaultRate;
@@ -499,6 +501,37 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
     notifyListeners();
   }
 
+  /// 距上次通知 UI 过去了多久。归零表示「下一次一定放行」。
+  ///
+  /// 刻意用 [Stopwatch] 而不是 [environment.now]：后者在测试里是可控的
+  /// 假时钟，用例往往不推进它，于是每次比较都是 `过 0 毫秒`，分频会把
+  /// 所有通知永久吞掉。分频只关心「真实过去了多久」，与业务时钟无关。
+  final Stopwatch _positionTickWatch = Stopwatch();
+
+  /// 分频通知 UI：进度变化。[K.positionTickInterval] 内的重复事件被合并。
+  ///
+  /// 首次调用一定放行（stopwatch 未启动），否则开播第一帧会被吞。
+  void _emitPositionThrottled() {
+    if (_disposed) return;
+    if (!_positionTickWatch.isRunning) {
+      _positionTickWatch.start();
+      notifyListeners();
+      return;
+    }
+    if (_positionTickWatch.elapsed < K.positionTickInterval) return;
+    _positionTickWatch.reset();
+    notifyListeners();
+  }
+
+  /// 强制立刻通知一次进度变化，不等分频窗口。
+  ///
+  /// 用户看得见的动作（播放 / 暂停、切集之后的第一帧）必须马上反映到
+  /// 进度数字上，不能被分频窗口压后。
+  void _emitPositionNow() {
+    _positionTickWatch.reset();
+    _emit();
+  }
+
   /// 结束"正在准备"状态。
   ///
   /// [_starting] 只在 [_openCurrent] 里置 true，此前只有出错分支会把它置回
@@ -535,11 +568,20 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
     _subs.add(_player.stream.position.listen((Duration p) {
       _position = p;
       // 续播优先于片头：续播已经把人带到很远的地方时，不该再回头跳片头。
+      //
+      // 这几个判断都带「只做一次」的标记，每帧重复调用开销很小，而且必须
+      // 每帧检查：片头结束点是秒级边界，漏掉一帧就要等下一轮。
       if (!_maybeAutoResume()) _maybeSkipIntro();
       _maybeSkipOutro();
       _maybeWriteHistory();
       _trackWatchTime(p);
-      _emit();
+      // UI 更新按固定间隔分频：进度文字 0.5 秒一变完全够读，而 position
+      // 事件随帧到来（60fps 下每秒 60 次）。不分频的话控制栏会被每秒几十
+      // 次重建拖着走 —— 这是播放器 CPU 占用高、旧设备掉帧的主因之一。
+      //
+      // 注意拖动进度条时不受这个间隔影响：seek 预览走的是 [_seekTarget]
+      // 与 startSeek/updateSeek/commitSeek，那里自己 emit。
+      _emitPositionThrottled();
     }));
     _subs.add(_player.stream.duration.listen((Duration d) {
       _duration = d;
@@ -550,7 +592,9 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
     _subs.add(_player.stream.playing.listen((bool p) {
       _playing = p;
       if (p) _clearStarting('playing');
-      _emit();
+      // 播放 / 暂停是用户看得见的动作，必须立刻反映到进度数字上，
+      // 不能被进度分频窗口压后。
+      _emitPositionNow();
     }));
     _subs.add(_player.stream.buffering.listen((bool b) {
       _buffering = b;
@@ -953,7 +997,9 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
     _position = Duration.zero;
     _duration = Duration.zero;
     _resetStreamInfo();
-    _emit();
+    // 新媒体的第一帧进度必须立刻通知：不然开播瞬间进度条会停在上一集
+    // 的末尾，直到分频窗口过去才跳。
+    _emitPositionNow();
 
     _lastOpenAt = environment.now();
     AppLog.d('Player', 'open $url');

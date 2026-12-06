@@ -67,6 +67,29 @@ class K {
   /// 播放记录写盘节流间隔。
   static const Duration historyThrottle = Duration(seconds: 8);
 
+  // ---------------- 播放内核（libmpv）调优 ----------------
+
+  /// 预读 / 回读缓存上限。
+  ///
+  /// media_kit 默认只给 32MB（demuxer-max-bytes / demuxer-max-back-bytes
+  /// 各 32M）。macCMS 资源站多数是小水管 HTTP 直链，32M 只够几秒高码率
+  /// 视频，网络一抖就卡。放到 128M 后，弱网下有几十秒余量可吃，
+  /// seek 回看几秒内的内容也能命中本地缓存。
+  ///
+  /// 代价是内存占用上限随之提高（mpv 按需分配，不是一次占满）。
+  /// 反向缓存与预读共用这个值 —— media_kit 的属性表里两者相等，
+  /// 想分开设需要改它的私有实现，不值得。
+  static const int mpvBufferBytes = 128 * 1024 * 1024;
+
+  /// 进度流分频（毫秒）。
+  ///
+  /// mpv 的 position 事件随帧到来，60fps 下每秒 60 次。控制栏只需要
+  /// 0.5 秒精度的文字与进度条，让 position 每 500ms 才驱动一次 UI 重建，
+  /// 可达的重建次数降到 1/10 —— 这是播放器 CPU 占用高、旧设备掉帧的
+  /// 主因之一。拖动进度条等需要连续反馈的场景由 seek 预览独立驱动，
+  /// 不受这个间隔影响。
+  static const Duration positionTickInterval = Duration(milliseconds: 500);
+
   /// 双击画面左右区域时快进 / 快退的步长。
   static const Duration doubleTapStep = Duration(seconds: 10);
 

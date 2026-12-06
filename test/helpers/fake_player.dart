@@ -150,6 +150,9 @@ class FakePlayerRig {
   int resetBrightnessCalls = 0;
   int disposedPlayers = 0;
 
+  /// 收到的播放内核配置。用来断言缓存参数确实传给了内核。
+  final List<PlayerConfiguration> playerConfigurations = <PlayerConfiguration>[];
+
   /// 外挂字幕来源。用例里塞了才可用，默认模拟「下载失败」。
   Future<List<int>> Function(Uri uri)? fetchSubtitleBytes;
   Future<List<int>> Function(String path)? readSubtitleFile;
@@ -159,7 +162,10 @@ class FakePlayerRig {
   final List<FakeTimer> timers = <FakeTimer>[];
 
   late final PlayerEnvironment environment = PlayerEnvironment(
-    createPlayer: () => Player(platformPlayer: platform),
+    createPlayer: (PlayerConfiguration configuration) {
+      playerConfigurations.add(configuration);
+      return Player(platformPlayer: platform);
+    },
     readVolume: () async {
       if (readVolumeThrows) throw StateError('no volume plugin');
       return systemVolume;

@@ -6,6 +6,8 @@ import 'package:media_kit/media_kit.dart';
 import 'package:screen_brightness/screen_brightness.dart';
 import 'package:volume_controller/volume_controller.dart';
 
+import '../../core/constants.dart';
+
 /// [PlayerController] 与「外部世界」之间的一层薄封装。
 ///
 /// 状态机本身（降级链、续播、自动下一集、进度节流、手势累加）是纯 Dart
@@ -29,10 +31,13 @@ class PlayerEnvironment {
     required this.readFileBytes,
   });
 
-  /// 创建播放内核。生产是 `Player()`；测试用
+  /// 创建播放内核。生产是 `Player(configuration: ...)`；测试用
   /// `Player(platformPlayer: FakePlatformPlayer())` —— 这是 media_kit 自己
   /// 暴露的注入口，构造时不会创建任何原生播放器。
-  final Player Function() createPlayer;
+  ///
+  /// [configuration] 由调用方按当前设置（硬解开关等）给出，这里不关心
+  /// 内容，原样交给 `Player`。
+  final Player Function(PlayerConfiguration configuration) createPlayer;
 
   /// 系统音量（0..1）。
   final Future<double> Function() readVolume;
@@ -55,9 +60,38 @@ class PlayerEnvironment {
   /// 读本地字幕文件。测试里可以换成内存实现，不碰磁盘。
   final Future<List<int>> Function(String path) readFileBytes;
 
+  /// 生产实现的播放内核配置。
+  ///
+  /// 关键项是 demuxer 缓存：media_kit 默认只给 32MB，资源站的小水管
+  /// HTTP 直链下几秒低码率就见底，网络一抖就转圈。这里按 [K] 里的调优
+  /// 参数放大，让弱网有几十秒的余量可吃、seek 尽量命中本地缓存。
+  ///
+  /// 注意这些属性只在**创建**内核时生效，运行中改设置需要重建内核；
+  /// 本项目目前只有「硬解开关」一项需要重建，其余都是开播前就定好的。
+  static PlayerConfiguration playerConfiguration() => PlayerConfiguration(
+        title: 'CMSPlayer',
+        // 预读 / 回读缓存上限，见 [K.mpvBufferBytes]。
+        bufferSize: K.mpvBufferBytes,
+        // network-timeout 由 media_kit 固定设为 5 秒，这里只管缓存策略。
+        // demuxer-max-back-bytes 与 bufferSize 在 media_kit 里是同一个值，
+        // 想要「回读缓存比预读小」只能在 open() 之后用 setProperty 调，
+        // 而每次 open 都要补一次不如直接接受等值：
+        // 回读几秒复习台词完全够用，占满上限只在超长片源上才会发生。
+        protocolWhitelist: const <String>[
+          'file',
+          'tcp',
+          'tls',
+          'http',
+          'https',
+          'crypto',
+          'data',
+        ],
+      );
+
   /// 生产实现：全部走真实插件。
   static PlayerEnvironment production() => PlayerEnvironment(
-        createPlayer: () => Player(),
+        createPlayer: (PlayerConfiguration configuration) =>
+            Player(configuration: configuration),
         readVolume: () => VolumeController.instance.getVolume(),
         writeVolume: (double v) => VolumeController.instance.setVolume(v),
         readBrightness: () => ScreenBrightness.instance.application,
