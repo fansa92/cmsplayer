@@ -116,6 +116,15 @@ class SettingsStore {
     await _prefs?.setBool(K.prefAutoNext, v);
   }
 
+  /// 播放失败、同源线路都试过后，是否自动到其它资源站找同一部片。
+  /// 默认关：换站会换掉片源版本，进度也记到新站名下。
+  bool get autoSwitchSource =>
+      _prefs?.getBool(K.prefAutoSwitchSource) ?? false;
+
+  Future<void> setAutoSwitchSource(bool v) async {
+    await _prefs?.setBool(K.prefAutoSwitchSource, v);
+  }
+
   bool get resumePlayback => _prefs?.getBool(K.prefResume) ?? true;
 
   Future<void> setResumePlayback(bool v) async {

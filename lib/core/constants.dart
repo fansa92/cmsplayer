@@ -139,6 +139,16 @@ class K {
   /// 没有这道兜底，中央转圈会永远转下去。
   static const Duration stallTimeout = Duration(seconds: 15);
 
+  /// 开播阶段收到报错后的宽限期：期间拿到时长 / 开始播放就不算失败。
+  ///
+  /// mpv 的 error 级日志大多不致命（单帧解码出错、某个 HLS 分片超时），
+  /// 一来就降级会把好好的片子换掉。
+  static const Duration startFailGrace = Duration(seconds: 8);
+
+  /// 播放中出错时，同一集最多原地重试几次（播稳 1 分钟后归零），
+  /// 超过才走降级链。
+  static const int maxInPlaceRetries = 3;
+
   /// 桌面迷你窗的初始尺寸。
   static const double miniWindowWidth = 420;
   static const double miniWindowHeight = 236;
@@ -187,6 +197,7 @@ class K {
   static const String prefActiveSource = 'active_source_id';
   static const String prefDefaultRate = 'default_rate';
   static const String prefAutoNext = 'auto_next_episode';
+  static const String prefAutoSwitchSource = 'auto_switch_source';
   static const String prefResume = 'resume_playback';
   static const String prefKeepScreenOn = 'keep_screen_on';
   static const String prefMultiSourceSearch = 'multi_source_search';

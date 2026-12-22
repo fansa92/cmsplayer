@@ -69,12 +69,15 @@ void main() {
   Future<void> mount({
     VodItem? vod,
     List<VodSource> extraSources = const <VodSource>[],
+    bool autoSwitch = true,
   }) async {
     rig = FakePlayerRig();
     PlayerController.environment = rig.environment;
 
     final SettingsStore settings = SettingsStore();
     await settings.init();
+    // 自动换源默认关；这里的跨源用例要测的就是它打开时的行为。
+    await settings.setAutoSwitchSource(autoSwitch);
     sources = SourceStore(settings);
     task = PlayTask(
       source: mainSource(),
@@ -112,9 +115,11 @@ void main() {
             ],
           )));
 
-  /// 推一条播放错误并等降级流程落地。
+  /// 推一条开播阶段的错误，等宽限期过去、降级流程落地。
   Future<void> fail([String message = '播不动']) async {
     rig.platform.emitError(message);
+    await rig.settle(4);
+    rig.fireTimersOf(K.startFailGrace);
     await rig.settle(16);
   }
 
@@ -249,6 +254,8 @@ void main() {
 
       rig.platform.emitError('挂了');
       await rig.settle(4);
+      rig.fireTimersOf(K.startFailGrace);
+      await rig.settle(4);
       expect(controller.fallbackTrying, '正在查找其它资源站…');
 
       gate.complete();
@@ -268,6 +275,8 @@ void main() {
       );
 
       rig.platform.emitError('第一次');
+      await rig.settle(4);
+      rig.fireTimersOf(K.startFailGrace);
       await rig.settle(4);
       rig.platform.emitError('第二次');
       await rig.settle(2);
@@ -467,6 +476,72 @@ void main() {
       expect(controller.task.source.name, '备用站2');
       expect(rig.platform.opens.last, 'https://c.com/1.m3u8');
       expect(controller.error, isNull);
+    });
+  });
+
+  group('误判与原地重试', () {
+    test('自动换源默认关闭：同源试完直接报错，不去别的站', () async {
+      final FakeHttpClient client = crossClient();
+      useFakeApi(client);
+      await mount(
+        vod: item(withMirrors: false, withSecondLine: false),
+        extraSources: <VodSource>[sourceOf('备用站', host: 'b.com')],
+        autoSwitch: false,
+      );
+      await fail('挂了');
+
+      expect(client.requests, isEmpty);
+      expect(controller.task.source.name, '主站');
+      expect(controller.error, '挂了');
+      expect(rig.platform.opens, <String>['https://a.com/1.m3u8']);
+    });
+
+    test('开播阶段的非致命报错：宽限期内播起来就不降级', () async {
+      await mount();
+      rig.platform.emitError('Error while decoding frame!');
+      await rig.settle(4);
+      await rig.emitProgress(
+          const Duration(minutes: 40), const Duration(seconds: 2));
+      rig.fireTimersOf(K.startFailGrace);
+      await rig.settle(16);
+
+      expect(rig.platform.opens, <String>['https://a.com/1.m3u8']);
+      expect(controller.error, isNull);
+    });
+
+    test('播放中出错原地重开正在播的地址，重开后再报错也不换线路', () async {
+      await mount();
+      await fail(); // 主地址开播失败 → 备用地址
+      expect(rig.platform.opens.last, 'https://a.com/1b.m3u8');
+
+      await rig.emitProgress(
+          const Duration(minutes: 40), const Duration(minutes: 3));
+      rig.platform.emitError('tcp: ffurl_read returned 0xffffff99');
+      await rig.settle(16);
+      // 重开的是备用地址，不是坏掉的主地址。
+      expect(rig.platform.opens.last, 'https://a.com/1b.m3u8');
+      expect(rig.platform.opens, hasLength(3));
+
+      // 重开后进度还没回来又报一次：旧逻辑会掉进降级链换到备用线路。
+      rig.platform.emitError('tcp: ffurl_read returned 0xffffff99');
+      await rig.settle(16);
+      expect(rig.platform.opens.last, 'https://a.com/1b.m3u8');
+      expect(controller.task.lineIndex, 0);
+    });
+
+    test('原地重试超过上限才走降级链', () async {
+      await mount();
+      await rig.emitProgress(
+          const Duration(minutes: 40), const Duration(minutes: 3));
+      for (int i = 0; i < K.maxInPlaceRetries; i++) {
+        rig.platform.emitError('tcp: timeout');
+        await rig.settle(16);
+      }
+      expect(rig.platform.opens.toSet(), <String>{'https://a.com/1.m3u8'});
+
+      rig.platform.emitError('tcp: timeout');
+      await rig.settle(16);
+      expect(rig.platform.opens.last, 'https://a.com/1b.m3u8');
     });
   });
 }

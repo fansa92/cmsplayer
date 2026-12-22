@@ -152,6 +152,26 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
   /// 出错的地址 —— 报错时用户最想复制的正是这个。
   String? _currentUrl;
 
+  /// 这一集是否真正播起来过（进度走过 1 秒）。
+  ///
+  /// 用它而不是 `_position > 5s` 来区分「开播失败」和「播放中出错」：
+  /// 原地重试时 [_openUrl] 会把 [_position] 清零，旧写法会把重开后的
+  /// 第二条错误误判成开播失败，直接掉进换线路 / 换源。
+  bool _everPlayed = false;
+
+  /// 最后一次正常的播放进度，原地重试与降级时据此续播（不会被清零）。
+  Duration _lastGood = Duration.zero;
+
+  /// 本集原地重试的次数；播稳一分钟后归零。
+  int _inPlaceRetries = 0;
+  Duration _retryAnchor = Duration.zero;
+
+  /// 开播阶段报错后的宽限定时器：宽限期内播起来了就不算失败。
+  ///
+  /// media_kit 的 error 流来自 mpv 的 error 级日志（vd / ad 解码单帧出错、
+  /// HLS 某个分片 tcp 超时等），大多不致命，mpv 会自己跳过。
+  Timer? _startFailTimer;
+
   /// 兜底定时器：网络卡死时也要把控制栏放出来，避免无限转圈。
   Timer? _startupTimer;
 
@@ -567,6 +587,11 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
   void _clearStarting(String reason) {
     if (!_starting) return;
     _starting = false;
+    if (reason != 'timeout') {
+      // 拿到时长 / 开始播放，说明媒体打开了：之前的报错不算开播失败。
+      _startFailTimer?.cancel();
+      _startFailTimer = null;
+    }
     _startupTimer?.cancel();
     _startupTimer = null;
     AppLog.d('Player', 'starting cleared by $reason');
@@ -593,6 +618,16 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
   void _bindStreams() {
     _subs.add(_player.stream.position.listen((Duration p) {
       _position = p;
+      if (p > const Duration(seconds: 1)) {
+        _everPlayed = true;
+        _lastGood = p;
+        _startFailTimer?.cancel();
+        _startFailTimer = null;
+        if (_inPlaceRetries > 0 &&
+            p - _retryAnchor > const Duration(minutes: 1)) {
+          _inPlaceRetries = 0;
+        }
+      }
       // 续播优先于片头：续播已经把人带到很远的地方时，不该再回头跳片头。
       //
       // 这几个判断都带「只做一次」的标记，每帧重复调用开销很小，而且必须
@@ -628,7 +663,7 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
       _stallTimer = null;
       // 播放中卡缓冲超过阈值：多半是网络挂起，mpv 未必会报 error，
       // 这里主动原地重试，不让转圈永远转下去。
-      if (b && !_starting && _position > const Duration(seconds: 5)) {
+      if (b && !_starting && _everPlayed) {
         _stallTimer = environment.createTimer(K.stallTimeout, () {
           if (_disposed || !_buffering) return;
           AppLog.d('Player', 'buffering stalled, retry in place');
@@ -657,16 +692,25 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
       // 黑屏，而这本来只需关个开关就能继续看。自动替用户关掉这一次，
       // 只影响本次会话（不写设置），下次开播仍按用户的偏好来。
       if (_maybeFallbackToSoftware(e)) return;
-      // 已经播起来（有进度）后出错，多半是瞬时网络错误（分片超时、
-      // 网络抖动等），mpv 往往能自行恢复。这里原地重开当前地址并
-      // 续播，不走降级链，避免看着看着被自动换线路/换源。
-      if (!_starting && _position > const Duration(seconds: 5)) {
-        _retryCurrentInPlace();
+      final String message = e.isEmpty ? '播放失败' : e;
+      // 已经播起来后出错，多半是瞬时网络错误（分片超时、网络抖动等）。
+      // 原地重开当前地址并续播，不走降级链，避免看着看着被换线路 / 换源。
+      if (_everPlayed) {
+        _retryCurrentInPlace(message);
         return;
       }
-      // 开播阶段出错：先沿降级链试一遍（备用地址 → 其它线路 → 换源），
-      // 都试过了才把错误面板亮出来。
-      unawaited(_handleFailure(e.isEmpty ? '播放失败' : e));
+      // 降级流程进行中：交给 _handleFailure 记成待处理，结束后再判断。
+      if (_recovering) {
+        unawaited(_handleFailure(message));
+        return;
+      }
+      // 开播阶段出错：mpv 的 error 流大多是非致命日志，先给一段宽限。
+      // 宽限期内拿到时长 / 开始播放就当没发生，否则才沿降级链走。
+      _startFailTimer ??= environment.createTimer(K.startFailGrace, () {
+        _startFailTimer = null;
+        if (_disposed || _everPlayed) return;
+        unawaited(_handleFailure(message));
+      });
     }));
 
     // 视频信息。这几个流只在文件打开、探测完成后各触发一次，
@@ -1033,6 +1077,10 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
 
   /// 打开当前任务，并重建降级链。
   Future<void> _openCurrent() async {
+    _everPlayed = false;
+    _lastGood = Duration.zero;
+    _inPlaceRetries = 0;
+    _retryAnchor = Duration.zero;
     _fallbackChain = FallbackResolver.sameSource(_task);
     _fallbackIndex = -1;
     _loadSkipMarks();
@@ -1096,6 +1144,9 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
     _startupTimer = null;
     _stallTimer?.cancel();
     _stallTimer = null;
+    // 旧媒体的开播报错不能算到新地址头上。
+    _startFailTimer?.cancel();
+    _startFailTimer = null;
     _completed = false;
     _resumeApplied = false;
     _introHandled = false;
@@ -1125,8 +1176,19 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
       _startupTimer?.cancel();
       _startupTimer = environment.createTimer(K.startupTimeout, () {
         if (_starting) {
+          // 既没拿到时长也没开始播：地址卡死却不报错（常见于半死不活的
+          // CDN），只收起转圈会留下一块黑屏，这里当作开播失败去降级。
+          final bool stuck = _duration <= Duration.zero && !_playing;
           _clearStarting('timeout');
           _emit();
+          if (stuck && !_disposed) {
+            if (_everPlayed) {
+              // 原地重开后卡死：再重试（有次数上限，超了自然走降级链）。
+              _retryCurrentInPlace('重新加载超时');
+            } else {
+              unawaited(_handleFailure(_error ?? '连接超时，没有收到视频数据'));
+            }
+          }
         }
       });
       // 地址已经交给内核，此时后台去解析下一集的地址：用户点「下一集」
@@ -1261,13 +1323,20 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
   /// 发生，会落回正常的降级链，不会在这里无限循环。
   bool _retryingInPlace = false;
 
-  void _retryCurrentInPlace() {
+  void _retryCurrentInPlace([String? message]) {
     if (_retryingInPlace || _recovering) return;
-    final PlayEpisode? episode = _task.episode;
-    if (episode == null) return;
-    final String? url = resolveRawUrl(episode.url);
-    if (url == null) return;
-    final Duration resumeAt = _position;
+    // 用正在播的地址重开：降级到备用地址后，episode.url 还是那个坏掉的
+    // 主地址，按它重开必然失败，然后就被一路降级到换源。
+    final String? url = _currentUrl;
+    if (url == null || url.isEmpty) return;
+    if (_inPlaceRetries >= K.maxInPlaceRetries) {
+      // 连着重试几次都不行，不是瞬时问题了，交给降级链。
+      unawaited(_handleFailure(message ?? _error ?? '播放失败'));
+      return;
+    }
+    _inPlaceRetries++;
+    final Duration resumeAt = _lastGood > _position ? _lastGood : _position;
+    _retryAnchor = resumeAt;
     _retryingInPlace = true;
     _setNotice('播放出错，正在重新加载…');
     unawaited(() async {
@@ -1275,7 +1344,11 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
         final bool opened = await _openUrl(url);
         if (_disposed) return;
         if (opened) {
-          await _player.seek(resumeAt);
+          if (resumeAt > Duration.zero) {
+            // 显式续播，关掉自动续播，免得两个 seek 打架。
+            _resumeApplied = true;
+            await _player.seek(resumeAt);
+          }
         } else {
           // 重开都失败了，说明不是瞬时问题，交给降级链。
           await _handleFailure(_error ?? '播放失败');
@@ -1356,6 +1429,9 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
     }
 
     // 2) 跨源：到别的资源站里找同名影片。
+    // 默认关闭：悄悄换站容易换成别的版本，进度记录也会记到新站名下。
+    // 关闭时同源链走完就亮错误面板，用户可以自己点「换源」挑。
+    if (!_app.autoSwitchSource) return null;
     if (_crossSourceCount >= K.maxCrossSourceFallbacks) return null;
     final List<VodSource> candidates = _sources.enabledSources
         .where(
@@ -1381,7 +1457,8 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
   /// 已经播出一段进度时，会把进度带到新地址上继续播，避免用户被
   /// 降级后从头看起。
   Future<bool> _applyFallback(FallbackTarget target) async {
-    final Duration resumeAt = _position;
+    // 原地重试过的话 _position 已被清零，用最后一次正常进度续播。
+    final Duration resumeAt = _lastGood > _position ? _lastGood : _position;
     if (target is SourceFallback) {
       _task = _task.copyWith(
         source: target.source,
@@ -1513,6 +1590,11 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
     if (!reallyFinished) {
       AppLog.d('Player',
           'completed ignored: position=$_position duration=$_duration');
+      // 时长已知、播过一段却提前 EOF：流被截断了。原地重开续播，
+      // 而不是停在原地既不报错也不继续。
+      if (_everPlayed && _duration > Duration.zero && !_disposed) {
+        _retryCurrentInPlace('视频流提前结束');
+      }
       return;
     }
     _writeHistory(force: true, finished: true);
@@ -2275,6 +2357,8 @@ class PlayerController extends ChangeNotifier implements PlayerControlsBinding {
     _disposed = true;
     _startupTimer?.cancel();
     _startupTimer = null;
+    _startFailTimer?.cancel();
+    _startFailTimer = null;
     _stallTimer?.cancel();
     _stallTimer = null;
     _noticeTimer?.cancel();

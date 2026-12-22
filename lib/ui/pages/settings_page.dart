@@ -160,6 +160,13 @@ class _SettingsPageState extends State<SettingsPage> {
             onChanged: (bool v) => app.setAutoNextEpisode(v),
           ),
           SwitchListTile(
+            secondary: const Icon(Icons.swap_horiz_outlined),
+            title: const Text('播放失败时自动换源'),
+            subtitle: const Text('本站线路都播不了时，自动到其它资源站找同一集'),
+            value: app.autoSwitchSource,
+            onChanged: (bool v) => app.setAutoSwitchSource(v),
+          ),
+          SwitchListTile(
             secondary: const Icon(Icons.restore_outlined),
             title: const Text('记忆播放进度'),
             subtitle: const Text('再次打开时从上次位置继续'),

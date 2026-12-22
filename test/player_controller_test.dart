@@ -281,13 +281,23 @@ void main() {
       expect(controller.starting, isFalse);
     });
 
-    test('20 秒兜底定时器强制收起转圈', () async {
+    test('20 秒兜底：地址卡死不报错时当作开播失败去试备用地址', () async {
       await mount();
       // 没有任何 playing / duration 事件，模拟网络卡死。
       expect(controller.starting, isTrue);
       rig.fireTimersOf(K.startupTimeout);
+      await rig.settle(16);
+      expect(rig.platform.opens, contains('https://a.com/1b.m3u8'));
+    });
+
+    test('20 秒兜底：已经在播（有 playing）只收起转圈，不降级', () async {
+      await mount();
+      rig.platform.emitPlaying(true);
+      await rig.settle();
+      rig.fireTimersOf(K.startupTimeout);
       await rig.settle();
       expect(controller.starting, isFalse);
+      expect(rig.platform.opens, hasLength(1));
     });
 
     test('positionRatio / seekRatio 在时长为 0 或越界时收敛', () async {

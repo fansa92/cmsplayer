@@ -46,6 +46,13 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  bool get autoSwitchSource => _settings.autoSwitchSource;
+
+  Future<void> setAutoSwitchSource(bool v) async {
+    await _settings.setAutoSwitchSource(v);
+    notifyListeners();
+  }
+
   bool get resumePlayback => _settings.resumePlayback;
 
   Future<void> setResumePlayback(bool v) async {
