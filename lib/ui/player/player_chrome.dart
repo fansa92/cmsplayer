@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../core/utils/play_error.dart';
 import '../../core/utils/responsive.dart';
 import 'battery_badge.dart';
 
@@ -260,8 +261,19 @@ class PlayerFallbackBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final String? text = _text;
-    if (text == null) return const SizedBox.shrink();
+    // 出现 / 消失 / 换字都淡入淡出，不再硬切。
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 200),
+      child: text == null
+          ? const SizedBox.shrink(key: ValueKey<String>('none'))
+          : KeyedSubtree(
+              key: ValueKey<String>(text),
+              child: _buildPill(text),
+            ),
+    );
+  }
 
+  Widget _buildPill(String text) {
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 24),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
@@ -298,18 +310,35 @@ class PlayerFallbackBanner extends StatelessWidget {
 }
 
 /// 播放失败面板。
+///
+/// 标题下先给一句人话（认得出的报错才有），再附原始报错备查；
+/// 按钮依次是重试、换源（有其它启用的源时）、复制地址（有地址时）。
+/// 自动换源默认关闭，所以「换源」要摆在用户眼前，而不是藏在控制栏里。
 class PlayerErrorPanel extends StatelessWidget {
   const PlayerErrorPanel({
     super.key,
     required this.message,
     required this.onRetry,
+    this.onSwitchSource,
+    this.onCopyUrl,
   });
 
   final String message;
   final VoidCallback onRetry;
 
+  /// 打开换源面板；null 时不显示按钮。
+  final VoidCallback? onSwitchSource;
+
+  /// 复制当前播放地址；null 时不显示按钮。
+  final VoidCallback? onCopyUrl;
+
   @override
   Widget build(BuildContext context) {
+    final String? hint = friendlyPlayError(message);
+    final ButtonStyle outlined = OutlinedButton.styleFrom(
+      foregroundColor: Colors.white,
+      side: const BorderSide(color: Colors.white54),
+    );
     return Center(
       child: Container(
         margin: const EdgeInsets.all(32),
@@ -332,16 +361,45 @@ class PlayerErrorPanel extends StatelessWidget {
                 fontWeight: FontWeight.w600,
               ),
             ),
+            if (hint != null && hint != message) ...<Widget>[
+              const SizedBox(height: 8),
+              Text(
+                hint,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.white, fontSize: 14),
+              ),
+            ],
             const SizedBox(height: 8),
             Text(
               message,
               textAlign: TextAlign.center,
               maxLines: 4,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: Colors.white70, fontSize: 12),
+              style: const TextStyle(color: Colors.white60, fontSize: 12),
             ),
             const SizedBox(height: 16),
-            FilledButton.tonal(onPressed: onRetry, child: const Text('重试')),
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 8,
+              runSpacing: 8,
+              children: <Widget>[
+                FilledButton.tonal(onPressed: onRetry, child: const Text('重试')),
+                if (onSwitchSource != null)
+                  OutlinedButton.icon(
+                    style: outlined,
+                    onPressed: onSwitchSource,
+                    icon: const Icon(Icons.swap_horiz, size: 18),
+                    label: const Text('换源'),
+                  ),
+                if (onCopyUrl != null)
+                  OutlinedButton.icon(
+                    style: outlined,
+                    onPressed: onCopyUrl,
+                    icon: const Icon(Icons.link, size: 18),
+                    label: const Text('复制地址'),
+                  ),
+              ],
+            ),
           ],
         ),
       ),

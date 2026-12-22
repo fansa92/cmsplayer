@@ -422,21 +422,23 @@ class _PlayerControlsState extends State<PlayerControls> {
               PlayerErrorPanel(
                 message: controller.error!,
                 onRetry: controller.retry,
+                onSwitchSource:
+                    controller.canSwitchSource ? _openSourceSheet : null,
+                onCopyUrl: controller.currentUrl != null ? _copyUrl : null,
               ),
 
-            if (controller.fallbackTrying != null ||
-                controller.fallbackNotice != null)
-              Positioned(
-                left: 0,
-                right: 0,
-                top: MediaQuery.paddingOf(context).top + 56,
-                child: Center(
-                  child: PlayerFallbackBanner(
-                    trying: controller.fallbackTrying,
-                    notice: controller.fallbackNotice,
-                  ),
+            // 常驻（内容为空时是零尺寸），提示条才能淡入淡出。
+            Positioned(
+              left: 0,
+              right: 0,
+              top: MediaQuery.paddingOf(context).top + 56,
+              child: Center(
+                child: PlayerFallbackBanner(
+                  trying: controller.fallbackTrying,
+                  notice: controller.fallbackNotice,
                 ),
               ),
+            ),
 
             if (_visible) ...<Widget>[
               Positioned(

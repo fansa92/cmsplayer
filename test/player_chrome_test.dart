@@ -198,6 +198,8 @@ void main() {
       await tester.pumpWidget(host(
         const PlayerFallbackBanner(notice: '已切换到 备用站'),
       ));
+      // 换字是淡入淡出：等旧的那条淡出完再断言。
+      await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('已切换到 备用站'), findsOneWidget);
       expect(find.byIcon(Icons.swap_horiz), findsOneWidget);
       expect(find.byType(CircularProgressIndicator), findsNothing);
@@ -228,6 +230,31 @@ void main() {
 
     await tester.tap(find.widgetWithText(FilledButton, '重试'));
     expect(retries, 1);
+  });
+
+  testWidgets('错误面板：认得出的报错给一句人话，换源与复制地址按需出现',
+      (WidgetTester tester) async {
+    int switches = 0;
+    int copies = 0;
+    await tester.pumpWidget(host(PlayerErrorPanel(
+      message: 'HTTP error 404 Not Found',
+      onRetry: () {},
+      onSwitchSource: () => switches++,
+      onCopyUrl: () => copies++,
+    )));
+    expect(find.text('地址已失效（404），换条线路或换源试试'), findsOneWidget);
+    expect(find.text('HTTP error 404 Not Found'), findsOneWidget);
+    await tester.tap(find.text('换源'));
+    await tester.tap(find.text('复制地址'));
+    expect(switches, 1);
+    expect(copies, 1);
+
+    await tester.pumpWidget(host(PlayerErrorPanel(
+      message: '奇怪的错误',
+      onRetry: () {},
+    )));
+    expect(find.text('换源'), findsNothing);
+    expect(find.text('复制地址'), findsNothing);
   });
 
   testWidgets('药丸可点、信息标签不可点、玻璃盒透传尺寸', (WidgetTester tester) async {
