@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../data/models/vod_item.dart';
 import 'cached_image.dart';
+import '../../core/theme/app_theme.dart';
 
 /// 海报卡片。
 class VodCard extends StatelessWidget {
@@ -83,13 +84,13 @@ class VodCard extends StatelessWidget {
                               vertical: 1,
                             ),
                             decoration: BoxDecoration(
-                              color: Colors.black54,
+                              color: AppTheme.badgeScrim,
                               borderRadius: BorderRadius.circular(6),
                             ),
                             child: Text(
                               score,
                               style: TextStyle(
-                                fontSize: 10,
+                                fontSize: AppTheme.badgeFontSize,
                                 height: 1.3,
                                 color: Colors.amber.shade300,
                                 fontWeight: FontWeight.w700,
@@ -107,7 +108,7 @@ class VodCard extends StatelessWidget {
                               vertical: 2,
                             ),
                             decoration: BoxDecoration(
-                              color: Colors.black54,
+                              color: AppTheme.badgeScrim,
                               borderRadius: BorderRadius.circular(6),
                             ),
                             child: Text(
@@ -115,7 +116,7 @@ class VodCard extends StatelessWidget {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
-                                fontSize: 10,
+                                fontSize: AppTheme.badgeFontSize,
                                 height: 1.3,
                                 color: Colors.white,
                                 fontWeight: FontWeight.w500,
@@ -141,7 +142,7 @@ class VodCard extends StatelessWidget {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: 10,
+                                fontSize: AppTheme.badgeFontSize,
                                 height: 1.3,
                                 color: theme.colorScheme.onPrimary,
                                 fontWeight: FontWeight.w600,
@@ -294,13 +295,13 @@ class HistoryCard extends StatelessWidget {
                             vertical: 2,
                           ),
                           decoration: BoxDecoration(
-                            color: Colors.black54,
+                            color: AppTheme.badgeScrim,
                             borderRadius: BorderRadius.circular(6),
                           ),
                           child: Text(
                             progressLabel,
                             style: const TextStyle(
-                              fontSize: 10,
+                              fontSize: AppTheme.badgeFontSize,
                               color: Colors.white,
                               fontWeight: FontWeight.w500,
                             ),

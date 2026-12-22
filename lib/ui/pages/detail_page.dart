@@ -293,6 +293,13 @@ class _DetailPageState extends State<DetailPage> {
       SliverToBoxAdapter(child: _buildFooter(theme)),
     ];
 
+    // 超宽屏时把内容收在 1200 宽以内居中：正文一行拉到两千多像素，
+    // 读简介时视线要来回横跨整个屏幕。
+    final double screenW = MediaQuery.sizeOf(context).width;
+    const double maxContentW = 1200;
+    final double hPad =
+        screenW > maxContentW + 32 ? (screenW - maxContentW) / 2 : 16;
+
     return Scaffold(
       body: CustomScrollView(
         controller: _scroll,
@@ -322,7 +329,7 @@ class _DetailPageState extends State<DetailPage> {
             ),
           ),
           SliverPadding(
-            padding: const EdgeInsets.fromLTRB(16, 18, 16, 32),
+            padding: EdgeInsets.fromLTRB(hPad, 18, hPad, 32),
             sliver: context.useDetailTwoPane
                 ? SliverCrossAxisGroup(
                     slivers: <Widget>[

@@ -210,6 +210,7 @@ class PlayerCenterButton extends StatelessWidget {
           backgroundColor: Colors.black38,
           padding: const EdgeInsets.all(20),
         ),
+        tooltip: playing ? '暂停' : '播放',
         onPressed: onTap,
         icon: Icon(playing ? Icons.pause : Icons.play_arrow),
       ),

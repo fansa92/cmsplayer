@@ -139,6 +139,18 @@ void main() {
       }
     });
 
+    testWidgets('中间播放键有随状态变化的提示文字', (WidgetTester tester) async {
+      for (final bool playing in <bool>[true, false]) {
+        await tester.pumpWidget(host(PlayerCenterButton(
+          buffering: false,
+          starting: false,
+          playing: playing,
+          onTap: () {},
+        )));
+        expect(find.byTooltip(playing ? '暂停' : '播放'), findsOneWidget);
+      }
+    });
+
     testWidgets('播放中显示暂停，暂停时显示播放，点击回调', (WidgetTester tester) async {
       int taps = 0;
       await tester.pumpWidget(host(PlayerCenterButton(

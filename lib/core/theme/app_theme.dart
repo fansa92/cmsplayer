@@ -26,6 +26,12 @@ class AppTheme {
   static const Color successLight = Color(0xFF2E7D32);
   static const Color successDark = Color(0xFF69F0AE);
 
+  /// 海报上角标（评分、清晰度、进度）的半透明底色：压在任意海报上都读得清。
+  static const Color badgeScrim = Color(0x8A000000);
+
+  /// 海报角标字号。10 在高分屏上太小，11 是不挤占海报的上限。
+  static const double badgeFontSize = 11;
+
   static Color successOn(Brightness brightness) =>
       brightness == Brightness.dark ? successDark : successLight;
 
