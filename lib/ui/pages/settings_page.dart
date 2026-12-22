@@ -55,7 +55,13 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _refreshCacheSize() async {
-    final int size = await AppDirs.imageCacheSize();
+    int size;
+    try {
+      size = await AppDirs.imageCacheSize();
+    } on Object {
+      // 目录还没初始化或读不了：按 0 显示，别让整页报错。
+      size = 0;
+    }
     if (mounted) setState(() => _cacheBytes = size);
   }
 
@@ -70,13 +76,11 @@ class _SettingsPageState extends State<SettingsPage> {
       // 先把内存里的数据取下来（同步读），再做两次异步读取：
       // 中间隔着 await，之后就不该再碰 context 了。
       final List<PlayRecord> history = context.read<HistoryStore>().records;
-      final List<FavoriteItem> favorites =
-          context.read<FavoritesStore>().items;
+      final List<FavoriteItem> favorites = context.read<FavoritesStore>().items;
       final List<VodSource> sources = context.read<SourceStore>().sources;
       final Map<String, Object?> settings =
           context.read<AppState>().settings.exportSnapshot();
-      final List<String> searches =
-          await RecordRepository.loadSearchKeywords();
+      final List<String> searches = await RecordRepository.loadSearchKeywords();
       final Map<String, Map<String, int>> tombstones =
           await SyncTombstones.instance.load();
 
@@ -135,253 +139,268 @@ class _SettingsPageState extends State<SettingsPage> {
 
     return Scaffold(
       appBar: AppBar(title: const Text('设置')),
-      body: ListView(
-        padding: const EdgeInsets.only(bottom: 32),
-        children: <Widget>[
-          const _SectionLabel('外观'),
-          ListTile(
-            leading: const Icon(Icons.palette_outlined),
-            title: const Text('主题'),
-            subtitle: Text(_themeLabel(app.themeMode)),
-            onTap: () => _pickTheme(context, app),
-          ),
-          const _SectionLabel('播放'),
-          ListTile(
-            leading: const Icon(Icons.speed),
-            title: const Text('默认倍速'),
-            subtitle: Text('${app.defaultRate}x'),
-            onTap: () => _pickRate(context, app),
-          ),
-          SwitchListTile(
-            secondary: const Icon(Icons.skip_next_outlined),
-            title: const Text('自动播放下一集'),
-            subtitle: const Text('当前集播完后自动切到下一集'),
-            value: app.autoNextEpisode,
-            onChanged: (bool v) => app.setAutoNextEpisode(v),
-          ),
-          SwitchListTile(
-            secondary: const Icon(Icons.swap_horiz_outlined),
-            title: const Text('播放失败时自动换源'),
-            subtitle: const Text('本站线路都播不了时，自动到其它资源站找同一集'),
-            value: app.autoSwitchSource,
-            onChanged: (bool v) => app.setAutoSwitchSource(v),
-          ),
-          SwitchListTile(
-            secondary: const Icon(Icons.restore_outlined),
-            title: const Text('记忆播放进度'),
-            subtitle: const Text('再次打开时从上次位置继续'),
-            value: app.resumePlayback,
-            onChanged: (bool v) => app.setResumePlayback(v),
-          ),
-          SwitchListTile(
-            secondary: const Icon(Icons.content_cut),
-            title: const Text('自动跳过片头'),
-            subtitle: const Text('在播放器里标记过片头的影片生效'),
-            value: app.autoSkipIntro,
-            onChanged: (bool v) => app.setAutoSkipIntro(v),
-          ),
-          SwitchListTile(
-            secondary: const Icon(Icons.fast_forward_outlined),
-            title: const Text('自动跳过片尾'),
-            subtitle: const Text('播到片尾标记直接进入下一集'),
-            value: app.autoSkipOutro,
-            onChanged: (bool v) => app.setAutoSkipOutro(v),
-          ),
-          SwitchListTile(
-            secondary: const Icon(Icons.bookmark_added_outlined),
-            title: const Text('按片名记住片头片尾'),
-            subtitle: const Text('换资源站或清空历史后，标记仍然生效'),
-            value: app.rememberSkipMarks,
-            onChanged: (bool v) => app.setRememberSkipMarks(v),
-          ),
-          SwitchListTile(
-            secondary: const Icon(Icons.lightbulb_outline),
-            title: const Text('播放时保持屏幕常亮'),
-            value: app.keepScreenOn,
-            onChanged: (bool v) => app.setKeepScreenOn(v),
-          ),
-          SwitchListTile(
-            secondary: const Icon(Icons.touch_app_outlined),
-            title: const Text('进入播放页时显示控制栏'),
-            value: app.showControlsOnStart,
-            onChanged: (bool v) => app.setShowControlsOnStart(v),
-          ),
-          SwitchListTile(
-            secondary: const Icon(Icons.memory_outlined),
-            title: const Text('硬件解码'),
-            subtitle: const Text('关闭后改用软解，兼容性更好但更耗 CPU'),
-            value: app.hardwareDecode,
-            onChanged: (bool v) => app.setHardwareDecode(v),
-          ),
-          // 硬解失败的自动回落提示。写成一行说明而不是开关：回落本身
-          // 总是开着，用户不该为「出错了要不要自动救」这种问题做选择。
-          const Padding(
-            padding: EdgeInsets.fromLTRB(72, 0, 24, 12),
-            child: Text(
-              '硬解失败时会自动改用软解重试一次，不影响上面的设置；'
-              '下次开播仍按你的选择来。',
-              style: TextStyle(fontSize: 12, height: 1.4),
-            ),
-          ),
-          SwitchListTile(
-            secondary: const Icon(Icons.subtitles_outlined),
-            title: const Text('字幕高级渲染'),
-            subtitle: const Text(
-              '用 libass 渲染：ASS 特效字幕（字体、描边、定位）效果完整，'
-              '代价是体积增大',
-            ),
-            value: app.libassSubtitles,
-            onChanged: (bool v) => app.setLibassSubtitles(v),
-          ),
-          SwitchListTile(
-            secondary: const Icon(Icons.headphones_outlined),
-            title: const Text('音频模式'),
-            subtitle: const Text(
-              '不渲染画面，只解码音频：通勤、做家务时省电省发热',
-            ),
-            value: app.settings.audioOnly,
-            onChanged: (bool v) => app.setAudioOnly(v),
-          ),
-          SwitchListTile(
-            secondary: const Icon(Icons.visibility_off_outlined),
-            title: const Text('无痕模式'),
-            subtitle: const Text(
-              '播放不进历史、不计观看统计、不进同步；适合借用或公用设备',
-            ),
-            value: app.settings.incognito,
-            onChanged: (bool v) => app.setIncognito(v),
-          ),
-          SwitchListTile(
-            secondary: const Icon(Icons.audiotrack_outlined),
-            title: const Text('沿用音轨选择'),
-            subtitle: const Text('换集 / 换片时自动选中上次那条音轨'),
-            value: app.settings.rememberAudioTrack,
-            onChanged: (bool v) => app.setRememberAudioTrack(v),
-          ),
-          SwitchListTile(
-            secondary: const Icon(Icons.subtitles_outlined),
-            title: const Text('沿用字幕选择'),
-            subtitle: const Text(
-              '换集 / 换片时自动选中上次那条字幕，含「上次关闭」',
-            ),
-            value: app.settings.rememberSubtitle,
-            onChanged: (bool v) => app.setRememberSubtitle(v),
-          ),
-          if (PlatformInfo.isDesktop) ...<Widget>[
-            const _SectionLabel('桌面'),
-            SwitchListTile(
-              secondary: const Icon(Icons.minimize),
-              title: const Text('关闭窗口时收进托盘'),
-              subtitle: Text(
-                TrayService.instance.ready
-                    ? '窗口藏到托盘，从托盘菜单「退出」才真正关闭'
-                    : '当前系统托盘不可用，关闭按钮会直接退出',
+      // 宽屏下限制内容宽度并居中：一行开关拉满 1920 宽时，
+      // 标题在最左、开关在最右，眼睛要横跨整个屏幕。
+      body: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 760),
+          child: ListView(
+            padding: const EdgeInsets.only(bottom: 32),
+            children: <Widget>[
+              const _SectionLabel('外观'),
+              ListTile(
+                leading: const Icon(Icons.palette_outlined),
+                title: const Text('主题'),
+                subtitle: Text(_themeLabel(app.themeMode)),
+                onTap: () => _pickTheme(context, app),
               ),
-              value: app.closeToTray,
-              onChanged: (bool v) => app.setCloseToTray(v),
-            ),
-          ],
-          const _SectionLabel('搜索'),
-          SwitchListTile(
-            secondary: const Icon(Icons.all_inclusive),
-            title: const Text('默认搜索全部资源站'),
-            subtitle: Text('当前已启用 ${sources.enabledSources.length} 个源'),
-            value: app.multiSourceSearch,
-            onChanged: (bool v) => app.setMultiSourceSearch(v),
-          ),
-          const _SectionLabel('同步'),
-          ListTile(
-            leading: const Icon(Icons.sync_outlined),
-            title: const Text('数据同步'),
-            subtitle: Text(_syncSubtitle(sync.lastSyncAt)),
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(builder: (_) => const SyncPage()),
-            ),
-          ),
-          const _SectionLabel('数据'),
-          ListTile(
-            leading: const Icon(Icons.insights_outlined),
-            title: const Text('观看统计'),
-            subtitle: const Text('按天、按片名、按来源汇总本机观看时长'),
-            onTap: () => AppRoutes.openStats(context),
-          ),
-          const _SectionLabel('存储'),
-          ListTile(
-            leading: const Icon(Icons.cached),
-            title: const Text('图片缓存'),
-            subtitle: Text(
-              _cacheBytes == null ? '计算中…' : formatBytes(_cacheBytes!),
-            ),
-            trailing: TextButton(
-              onPressed:
-                  _cacheBytes == null || _cacheBytes == 0 ? null : _clearCache,
-              child: const Text('清理'),
-            ),
-          ),
-          ListTile(
-            leading: const Icon(Icons.save_alt),
-            title: const Text('导出完整备份'),
-            subtitle: const Text(
-              '播放记录、收藏、资源站、搜索词与设置，写成单个 JSON 文件',
-            ),
-            trailing: _exporting
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : null,
-            onTap: _exporting ? null : _exportBackup,
-          ),
-          ListTile(
-            leading: const Icon(Icons.history_toggle_off_outlined),
-            title: const Text('清空观看记录'),
-            onTap: () => _confirm(
-              context,
-              title: '清空观看记录？',
-              content: '将删除全部播放记录与续播进度。',
-              run: () => context.read<HistoryStore>().clear(),
-            ),
-          ),
-          ListTile(
-            leading: const Icon(Icons.favorite_border),
-            title: const Text('清空收藏'),
-            onTap: () => _confirm(
-              context,
-              title: '清空收藏？',
-              content: '将删除全部收藏记录。',
-              run: () => context.read<FavoritesStore>().clear(),
-            ),
-          ),
-          const _SectionLabel('关于'),
-          ListTile(
-            leading: const Icon(Icons.info_outline),
-            title: const Text('版本'),
-            subtitle: Text('${K.appVersion} · ${PlatformInfo.label}'),
-          ),
-          ListTile(
-            leading: const Icon(Icons.system_update_alt),
-            title: const Text('检查更新'),
-            subtitle: Text(_updateSubtitle),
-            trailing: _checkingUpdate
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : TextButton(
-                    onPressed: _checkUpdate,
-                    child: const Text('检查'),
+              const _SectionLabel('播放'),
+              ListTile(
+                leading: const Icon(Icons.speed),
+                title: const Text('默认倍速'),
+                subtitle: Text('${app.defaultRate}x'),
+                onTap: () => _pickRate(context, app),
+              ),
+              SwitchListTile(
+                secondary: const Icon(Icons.skip_next_outlined),
+                title: const Text('自动播放下一集'),
+                subtitle: const Text('当前集播完后自动切到下一集'),
+                value: app.autoNextEpisode,
+                onChanged: (bool v) => app.setAutoNextEpisode(v),
+              ),
+              SwitchListTile(
+                secondary: const Icon(Icons.restore_outlined),
+                title: const Text('记忆播放进度'),
+                subtitle: const Text('再次打开时从上次位置继续'),
+                value: app.resumePlayback,
+                onChanged: (bool v) => app.setResumePlayback(v),
+              ),
+              SwitchListTile(
+                secondary: const Icon(Icons.touch_app_outlined),
+                title: const Text('进入播放页时显示控制栏'),
+                value: app.showControlsOnStart,
+                onChanged: (bool v) => app.setShowControlsOnStart(v),
+              ),
+              SwitchListTile(
+                secondary: const Icon(Icons.lightbulb_outline),
+                title: const Text('播放时保持屏幕常亮'),
+                value: app.keepScreenOn,
+                onChanged: (bool v) => app.setKeepScreenOn(v),
+              ),
+              SwitchListTile(
+                secondary: const Icon(Icons.headphones_outlined),
+                title: const Text('音频模式'),
+                subtitle: const Text(
+                  '不渲染画面，只解码音频：通勤、做家务时省电省发热',
+                ),
+                value: app.settings.audioOnly,
+                onChanged: (bool v) => app.setAudioOnly(v),
+              ),
+              const _SectionLabel('片头片尾'),
+              SwitchListTile(
+                secondary: const Icon(Icons.content_cut),
+                title: const Text('自动跳过片头'),
+                subtitle: const Text('在播放器里标记过片头的影片生效'),
+                value: app.autoSkipIntro,
+                onChanged: (bool v) => app.setAutoSkipIntro(v),
+              ),
+              SwitchListTile(
+                secondary: const Icon(Icons.fast_forward_outlined),
+                title: const Text('自动跳过片尾'),
+                subtitle: const Text('播到片尾标记直接进入下一集'),
+                value: app.autoSkipOutro,
+                onChanged: (bool v) => app.setAutoSkipOutro(v),
+              ),
+              SwitchListTile(
+                secondary: const Icon(Icons.bookmark_added_outlined),
+                title: const Text('按片名记住片头片尾'),
+                subtitle: const Text('换资源站或清空历史后，标记仍然生效'),
+                value: app.rememberSkipMarks,
+                onChanged: (bool v) => app.setRememberSkipMarks(v),
+              ),
+              const _SectionLabel('线路与解码'),
+              SwitchListTile(
+                secondary: const Icon(Icons.swap_horiz_outlined),
+                title: const Text('播放失败时自动换源'),
+                subtitle: const Text('本站线路都播不了时，自动到其它资源站找同一集'),
+                value: app.autoSwitchSource,
+                onChanged: (bool v) => app.setAutoSwitchSource(v),
+              ),
+              SwitchListTile(
+                secondary: const Icon(Icons.memory_outlined),
+                title: const Text('硬件解码'),
+                subtitle: const Text('关闭后改用软解，兼容性更好但更耗 CPU'),
+                value: app.hardwareDecode,
+                onChanged: (bool v) => app.setHardwareDecode(v),
+              ),
+              // 硬解失败的自动回落提示。写成一行说明而不是开关：回落本身
+              // 总是开着，用户不该为「出错了要不要自动救」这种问题做选择。
+              Padding(
+                padding: const EdgeInsets.fromLTRB(72, 0, 24, 12),
+                child: Text(
+                  '硬解失败时会自动改用软解重试一次，不影响上面的设置；'
+                  '下次开播仍按你的选择来。',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        height: 1.4,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                ),
+              ),
+              const _SectionLabel('字幕与音轨'),
+              SwitchListTile(
+                secondary: const Icon(Icons.subtitles_outlined),
+                title: const Text('字幕高级渲染'),
+                subtitle: const Text(
+                  '用 libass 渲染：ASS 特效字幕（字体、描边、定位）效果完整，'
+                  '代价是体积增大',
+                ),
+                value: app.libassSubtitles,
+                onChanged: (bool v) => app.setLibassSubtitles(v),
+              ),
+              SwitchListTile(
+                secondary: const Icon(Icons.subtitles_outlined),
+                title: const Text('沿用字幕选择'),
+                subtitle: const Text(
+                  '换集 / 换片时自动选中上次那条字幕，含「上次关闭」',
+                ),
+                value: app.settings.rememberSubtitle,
+                onChanged: (bool v) => app.setRememberSubtitle(v),
+              ),
+              SwitchListTile(
+                secondary: const Icon(Icons.audiotrack_outlined),
+                title: const Text('沿用音轨选择'),
+                subtitle: const Text('换集 / 换片时自动选中上次那条音轨'),
+                value: app.settings.rememberAudioTrack,
+                onChanged: (bool v) => app.setRememberAudioTrack(v),
+              ),
+              const _SectionLabel('隐私'),
+              SwitchListTile(
+                secondary: const Icon(Icons.visibility_off_outlined),
+                title: const Text('无痕模式'),
+                subtitle: const Text(
+                  '播放不进历史、不计观看统计、不进同步；适合借用或公用设备',
+                ),
+                value: app.settings.incognito,
+                onChanged: (bool v) => app.setIncognito(v),
+              ),
+              if (PlatformInfo.isDesktop) ...<Widget>[
+                const _SectionLabel('桌面'),
+                SwitchListTile(
+                  secondary: const Icon(Icons.minimize),
+                  title: const Text('关闭窗口时收进托盘'),
+                  subtitle: Text(
+                    TrayService.instance.ready
+                        ? '窗口藏到托盘，从托盘菜单「退出」才真正关闭'
+                        : '当前系统托盘不可用，关闭按钮会直接退出',
                   ),
+                  value: app.closeToTray,
+                  onChanged: (bool v) => app.setCloseToTray(v),
+                ),
+              ],
+              const _SectionLabel('搜索'),
+              SwitchListTile(
+                secondary: const Icon(Icons.all_inclusive),
+                title: const Text('默认搜索全部资源站'),
+                subtitle: Text('当前已启用 ${sources.enabledSources.length} 个源'),
+                value: app.multiSourceSearch,
+                onChanged: (bool v) => app.setMultiSourceSearch(v),
+              ),
+              const _SectionLabel('数据与同步'),
+              ListTile(
+                leading: const Icon(Icons.sync_outlined),
+                title: const Text('数据同步'),
+                subtitle: Text(_syncSubtitle(sync.lastSyncAt)),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(builder: (_) => const SyncPage()),
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.save_alt),
+                title: const Text('导出完整备份'),
+                subtitle: const Text(
+                  '播放记录、收藏、资源站、搜索词与设置，写成单个 JSON 文件',
+                ),
+                trailing: _exporting
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : null,
+                onTap: _exporting ? null : _exportBackup,
+              ),
+              ListTile(
+                leading: const Icon(Icons.insights_outlined),
+                title: const Text('观看统计'),
+                subtitle: const Text('按天、按片名、按来源汇总本机观看时长'),
+                onTap: () => AppRoutes.openStats(context),
+              ),
+              const _SectionLabel('存储与清理'),
+              ListTile(
+                leading: const Icon(Icons.cached),
+                title: const Text('图片缓存'),
+                subtitle: Text(
+                  _cacheBytes == null ? '计算中…' : formatBytes(_cacheBytes!),
+                ),
+                trailing: TextButton(
+                  onPressed: _cacheBytes == null || _cacheBytes == 0
+                      ? null
+                      : _clearCache,
+                  child: const Text('清理'),
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.history_toggle_off_outlined),
+                title: const Text('清空观看记录'),
+                onTap: () => _confirm(
+                  context,
+                  title: '清空观看记录？',
+                  content: '将删除全部播放记录与续播进度。',
+                  run: () => context.read<HistoryStore>().clear(),
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.favorite_border),
+                title: const Text('清空收藏'),
+                onTap: () => _confirm(
+                  context,
+                  title: '清空收藏？',
+                  content: '将删除全部收藏记录。',
+                  run: () => context.read<FavoritesStore>().clear(),
+                ),
+              ),
+              const _SectionLabel('关于'),
+              ListTile(
+                leading: const Icon(Icons.info_outline),
+                title: const Text('版本'),
+                subtitle: Text('${K.appVersion} · ${PlatformInfo.label}'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.system_update_alt),
+                title: const Text('检查更新'),
+                subtitle: Text(_updateSubtitle),
+                trailing: _checkingUpdate
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : TextButton(
+                        onPressed: _checkUpdate,
+                        child: const Text('检查'),
+                      ),
+              ),
+              const HintParagraph(
+                '本应用本身不内置、不提供、不分发任何影片内容，'
+                '仅作为一个 macCMS（苹果CMS）VOD 接口的播放器，'
+                '所有内容均由用户自行添加的资源站提供。\n\n'
+                '请仅用于播放你有权访问的内容。',
+                padding: EdgeInsets.fromLTRB(16, 8, 16, 24),
+              ),
+            ],
           ),
-          const HintParagraph(
-            '本应用本身不内置、不提供、不分发任何影片内容，'
-            '仅作为一个 macCMS（苹果CMS）VOD 接口的播放器，'
-            '所有内容均由用户自行添加的资源站提供。\n\n'
-            '请仅用于播放你有权访问的内容。',
-            padding: EdgeInsets.fromLTRB(16, 8, 16, 24),
-          ),
-        ],
+        ),
       ),
     );
   }
